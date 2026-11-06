@@ -609,7 +609,8 @@ static std::unordered_set<int> g_hiddenIds;
 // ポーリングスレッドが resolvePollMetadata でセッション 1 回だけ確定する。
 static std::string g_personalProjectName;
 
-// 自分の Redmine user id（起動時に /users/current.json で確定。0 = 取得失敗＝自分除外判定なし）
+// 自分の Redmine user id（0 = 未取得＝自分の操作の除外判定なし。passesAssigneeFilter も全件通す）
+// ポーリングスレッドが resolvePollMetadata で /users/current.json から取得し、成功するまで毎周回再試行する。確定後は再取得しない。
 // ポーリングスレッドが書き込み、担当者フィルタのため WndProc スレッドも読むので atomic とする。
 static std::atomic<int>        g_myUserId{0};
 
@@ -2022,7 +2023,8 @@ static winrt::Windows::Data::Json::JsonObject redmineGetJson(
     }
 }
 
-// /users/current.json から自分の user id と所属グループ id を取得する（起動時 1 回）
+// /users/current.json から自分の user id と所属グループ id を取得する
+// resolvePollMetadata が成功するまで毎周回呼び、確定後は呼ばない。
 // 失敗時は 0 を返す。0 のときは自分の操作の除外判定を行わない。（通知欠落より過剰通知側に倒す）
 // outOwnGroups は成功時のみ上書きする。グループ担当判定（/groups.json）が権限不足で
 // 使えない場合のフォールバック用。
@@ -2050,7 +2052,8 @@ static int fetchMyUserId(const Config& cfg, std::vector<int>& outOwnGroups, std:
     }
 }
 
-// /groups.json から全グループの id を取得する（グループ担当マーカーの判定用、起動時 1 回）
+// /groups.json から全グループの id を取得する（グループ担当マーカーの判定用）
+// resolvePollMetadata が確定するまで毎周回呼び、確定後は呼ばない。
 // この API は admin 権限が必要。403（権限なし）は確定的な失敗として outStatus で呼び出し側に
 // 伝え、所属グループへのフォールバックを促す。接続エラー等は nullopt で再試行対象とする。
 // この API はページングされず全グループを一括で返す。（groups_controller.rb の
@@ -2075,7 +2078,7 @@ static std::optional<std::vector<int>> fetchAllGroupIds(const Config& cfg, DWORD
 }
 
 // 担当者 id がグループかどうかを判定する（一覧の 👥 マーカー用）
-// groupIds は起動時に確定した判定集合。（全グループ、または権限不足時は自分の所属グループ）
+// groupIds は resolvePollMetadata が確定した判定集合。（全グループ、または権限不足時は自分の所属グループ。確定前は空で、全行がグループ担当なしになる）
 static bool isGroupAssignee(const std::vector<int>& groupIds, int assignedToId) {
     return assignedToId != 0
         && std::find(groupIds.begin(), groupIds.end(), assignedToId) != groupIds.end();
