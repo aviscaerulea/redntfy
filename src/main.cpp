@@ -400,13 +400,12 @@ static UINT WM_TASKBAR_CREATED = 0;
 
 // ==================== データ構造 ====================
 
-// Redmine チケット 1 件分
-// updated_on は UTC ISO 8601（"YYYY-MM-DDTHH:MM:SSZ"）のため、文字列の辞書順比較で新旧を判定できる。
 // 一覧の表示に使うチケットの属性（Issue と PinEntry の共通部分）
 // 取得集合のチケット（Issue）とピン留めのキャッシュ（PinEntry）が同じ属性を持つため、
 // 基底にまとめて一覧行の組み立て（buildListRows）とピンへの複写（setIssueState）を 1 経路にする。
 // フィールドを足すときはここに足せば、両方の型と複写に同時に効く。（savePins・loadPins の
 // 入出力だけは永続化の形式のため個別に追記する）
+// updated_on は UTC ISO 8601（"YYYY-MM-DDTHH:MM:SSZ"）のため、文字列の辞書順比較で新旧を判定できる。
 struct IssueView {
     int         id        = 0;
     std::string subject;
@@ -427,6 +426,7 @@ struct IssueView {
     bool operator==(const IssueView&) const = default;
 };
 
+// Redmine チケット 1 件分
 struct Issue : IssueView {
     // 等価比較は禁止する。（基底の == に解決されて表示属性しか比べず、全体比較と誤認するため）
     bool operator==(const Issue&) const = delete;
