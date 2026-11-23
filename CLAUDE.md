@@ -38,7 +38,7 @@ HTTP・UI・音声は含まない。アプリ全体の動作確認は `out/rednt
 ## 実装上の注意点
 
 本節には、コードから導出できない設計判断とその理由、および落とし穴を書く。各機能の挙動の詳細は
-仕様を兼ねる src/main.cpp の該当関数のコメントにある（.claude/rules/vibes.local.md）。
+src/main.cpp の該当関数のコメントにある。
 
 - 実装は `src/main.cpp` の単一翻訳単位（姉妹プロジェクト gcalntfy の構造を踏襲）
 
