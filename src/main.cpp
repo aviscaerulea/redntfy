@@ -3236,7 +3236,10 @@ static bool playWavToWasapi(const Config& cfg) {
         }
 
         UINT32 bufFrames = 0;
-        client->GetBufferSize(&bufFrames);
+        if (FAILED(client->GetBufferSize(&bufFrames))) {
+            writeLog("playWavToWasapi: GetBufferSize failed");
+            goto cleanup;
+        }
 
         // ガードトーン供給ループ（冒頭・末尾共用）
         auto runToneLoop = [&](UINT32 toneFrames) {
