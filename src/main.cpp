@@ -159,7 +159,7 @@ static constexpr UINT WM_ENTER_DISABLED  = WM_USER + 3;
 static constexpr UINT WM_LIST_REFRESH    = WM_USER + 4;
 // 登録スレッド（registerIssueThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 成功、0 = 失敗）
 static constexpr UINT WM_REGISTER_DONE   = WM_USER + 5;
-// 更新スレッド（issueUpdateThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 成功、0 = 失敗）
+// 更新スレッド（issueUpdateThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 成功、または終了できなくてもコメントは記録済み、0 = それ以外の失敗）
 static constexpr UINT WM_ISSUE_UPDATE_DONE = WM_USER + 6;
 
 // コンテキストメニューコマンド ID
@@ -5780,6 +5780,7 @@ static void submitRegistration() {
 // 優先度・期日・終了（close_status_id）を PUT /issues/{id}.json で 1 項目ずつ更新する。
 // 送信は専用スレッド（issueUpdateThreadFunc）で行い、完了を WM_ISSUE_UPDATE_DONE でメインへ返す。
 // 成功時は g_reflectPoll で即時ポーリングし、一覧の組み直しを更新の応答とする。（成功 Toast は出さない）
+// 終了できなくてもコメントが記録された場合は、同じく即時ポーリングで一覧へ反映する。
 // 自分の操作による更新は g_muteOwnChanges（既定 ON）が通知を抑止するため、更新で Toast は鳴らない。
 
 // チケット更新 API（PUT /issues/{id}.json）の要求本文
@@ -5848,6 +5849,7 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
     const std::string resp = redminePut(issueUrl(cfg, issueId) + L".json", cfg.apiKey, body, &status);
     // Redmine は 204 を返すが、版やプロキシによっては 200 になるため両方を成功とする
     bool ok = (status == 204 || status == 200);
+    bool reflect = ok;  // 一覧へ反映すべき変更がサーバーに残ったか（完了通知で即時ポーリングを求める）
     // notes（ユーザが書いたコメント）はログに残さず、有無だけを書く。（登録が説明文をログに出さないのと揃える）
     const std::string logBody = notesSent
         ? "status_id=" + std::to_string(expectStatusId) + " with notes" : body;
@@ -5858,6 +5860,7 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
     if (ok && expectStatusId > 0 && apartment.ok
             && verifyIssueStatus(cfg, issueId, expectStatusId) == StatusVerify::Mismatched) {
         ok = false;
+        reflect = notesSent;  // status_id は捨てられても、同じ PUT の notes は記録される
         title  = L"チケットを終了できません";
         reason = L"ステータスが変わりませんでした（ワークフローや、未完了の子チケット・ブロック関連の状態によっては終了できません）。";
         if (notesSent) reason += L"コメントは記録されました。";
@@ -5867,7 +5870,7 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
                                    L"チケットが見つかりません", L"変更内容が受け付けられませんでした");
     }
     if (!ok && apartment.ok) showToast(title, L"#" + std::to_wstring(issueId) + L"：" + reason, L"");
-    if (g_hWnd) PostMessage(g_hWnd, WM_ISSUE_UPDATE_DONE, ok ? 1 : 0, 0);
+    if (g_hWnd) PostMessage(g_hWnd, WM_ISSUE_UPDATE_DONE, reflect ? 1 : 0, 0);
 }
 
 // チケット更新の送信を開始する（メインスレッド。送信中は何もしない）
@@ -7873,7 +7876,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         if (g_listInputMode && g_regEdit && !searchFocused) SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
         return 0;
     }
-    // 行メニューからの更新の完了通知（成功なら即時ポーリングで更新結果を一覧へ反映する）
+    // 行メニューからの更新の完了通知（成功か、終了できなくてもコメントが記録された場合に、即時ポーリングで一覧へ反映する）
     if (msg == WM_ISSUE_UPDATE_DONE) {
         g_issueUpdateBusy = false;
         if (wParam) g_reflectPoll.store(true);
