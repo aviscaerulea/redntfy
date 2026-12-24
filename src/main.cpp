@@ -5330,7 +5330,6 @@ static void drawIssueRow(HDC hdc, const RECT& rcItem, const IssueItem& item, boo
     issueLabelFonts(issueRowBold(item), baseFont, emphFont);
     int labelWidth = walkIssueLabel(hdc, item, &textRect, textColor,
                                    baseFont, emphFont, hot || item.hidden);
-    SetTextColor(hdc, textColor);  // 打ち消し線が textColor を使うため戻す
     if (item.closed || item.hidden) {
         constexpr int STRIKE_THICKNESS = 2;
         // 中央から 1px だけ下寄せにして視認性を上げる
