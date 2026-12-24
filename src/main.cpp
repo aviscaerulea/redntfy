@@ -1799,6 +1799,7 @@ static Config loadConfig(const std::wstring& exeDir) {
         auto node = findNode("redmine", "register_project");
         if (node.is_string())       cfg.registerProject = toWide(**node.as_string());
         else if (node.is_integer()) cfg.registerProject = std::to_wstring(**node.as_integer());
+        else if (node)              logTypeMismatch("redmine", "register_project", "a string or an integer");
     }
     // close_status_id は 1〜INT_MAX の整数だけ採用する（範囲外・非整数はログを残して未設定扱い）
     if (auto node = findNode("redmine", "close_status_id")) {
