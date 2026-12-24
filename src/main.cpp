@@ -3267,15 +3267,20 @@ static bool playWavToWasapi(const Config& cfg) {
             while (written < toneFrames && !g_shutdownRequested) {
                 WaitForSingleObject(hEvent, 200);
                 UINT32 padding = 0;
-                client->GetCurrentPadding(&padding);
+                if (FAILED(client->GetCurrentPadding(&padding))) {
+                    writeLog("playWavToWasapi: GetCurrentPadding failed in guard tone, aborting tone");
+                    break;
+                }
                 UINT32 avail  = bufFrames - padding;
                 UINT32 frames = min(avail, toneFrames - written);
                 if (frames == 0) continue;
                 BYTE* buf = nullptr;
-                if (SUCCEEDED(render->GetBuffer(frames, &buf))) {
-                    fillToneBuffer(buf, frames, wavFmt, phase);
-                    render->ReleaseBuffer(frames, 0);
+                if (FAILED(render->GetBuffer(frames, &buf))) {
+                    writeLog("playWavToWasapi: GetBuffer failed in guard tone, aborting tone");
+                    break;
                 }
+                fillToneBuffer(buf, frames, wavFmt, phase);
+                render->ReleaseBuffer(frames, 0);
                 written += frames;
             }
         };
