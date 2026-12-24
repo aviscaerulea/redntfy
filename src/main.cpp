@@ -3694,7 +3694,7 @@ static HICON createBadgedIcon() {
     }
     HBITMAP hOld = (HBITMAP)SelectObject(hdcMem, hbm);
 
-    // ベースアイコンを DIBSection に描画（DrawIconEx は 32bpp DIB に alpha を正しく書き込む）
+    // ベースアイコンを DIBSection に描画（DrawIconEx は 32bpp DIB に premultiplied alpha で書き込む）
     HICON hBase = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON),
                                     IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
     if (!hBase) {
@@ -3706,6 +3706,16 @@ static HICON createBadgedIcon() {
     }
     DrawIconEx(hdcMem, 0, 0, hBase, cx, cy, 0, nullptr, DI_NORMAL);
     DestroyIcon(hBase);
+
+    // CreateIconIndirect は straight alpha を受けるため、半透明画素の色をアルファで割り戻す
+    for (int i = 0; i < cx * cy; ++i) {
+        const UINT32 px = pixels[i];
+        const UINT32 a  = px >> 24;
+        if (a == 0 || a == 255) continue;
+        auto unmul = [a](UINT32 c) { return (std::min)(255u, (c * 255u + a / 2u) / a); };
+        pixels[i] = (a << 24) | (unmul((px >> 16) & 0xFF) << 16) | (unmul((px >> 8) & 0xFF) << 8)
+                  | unmul(px & 0xFF);
+    }
 
     // バッジ円のパラメータ（赤丸をアイコン十字 4 等分の右下領域に収める。
     // 白リングが 1px、外周 AA がさらに 1px、中心から最大 r + 1.5px まで掛かる）
@@ -3737,7 +3747,7 @@ static HICON createBadgedIcon() {
             float w = (d <= r - 0.5f) ? 0.0f : 255.0f;
             // 外周 AA 帯は代入でなく src-over 合成にする。代入だと半透明の白画素が
             // ロゴ画素を置き換えて透過の欠けになり、バッジ周囲のロゴが削れて見えるため。
-            // ベース・バッジとも straight alpha。（DrawIconEx / CreateIconIndirect と同じ扱い）
+            // ベース・バッジとも straight alpha。（ベースは描画直後に戻してある）
             // alpha = 1 の画素は da = 0 で結果が代入と同値になるため、不透明側の分岐は設けない。
             UINT32 dst = pixels[y * cx + x];
             float da = ((dst >> 24) & 0xFF) / 255.0f * (1.0f - alpha);  // 合成後に残るベースの寄与
