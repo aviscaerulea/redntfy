@@ -5978,6 +5978,7 @@ static constexpr int HOTKEY_ID_TOGGLE         = 7;
 static bool  g_navHotkeysRegistered = false;
 // ホット行をキーで選んだか（組み直しで選択をチケット id で引き継ぎ、マウスの離脱で選択を消さない判定。
 // マウスを実際に動かすと false に戻す）
+// 検索の一致がなく「選択なし」に決まったときも true にする。
 static bool  g_listKeySelected = false;
 // 一覧上で最後に観測したカーソルのスクリーン座標（再配置で届く移動なしの WM_MOUSEMOVE を無視するため）
 static POINT g_listLastMouse = { LONG_MIN, LONG_MIN };
@@ -6232,6 +6233,7 @@ static void selectFirstListTarget() {
         return;
     }
     setListHotRow(-1);
+    g_listKeySelected = true;  // 「選択なし」もキー操作の結果として扱う（restoreHotRowAfterRefresh）
 }
 
 // 一覧の行を開く（行の左クリックと、ホット行での Enter の共通経路）
@@ -6766,6 +6768,8 @@ static POINT listWindowOrigin(const POINT& cursor, const MONITORINFO* mi, int w,
 // -1 のままだと次のマウス移動までハイライトが消え、猶予を戻すと離脱判定が遅れる。
 // keepSelectedId（キーで選んでいたチケット id。0 = なし）があれば同じチケットの行へ移す。
 // （並びが変わっても選択を保つ。一覧から消えたら選択を外す）それ以外はカーソル位置の行にする。
+// 検索語があり、キー操作で「選択なし」に決まっている間は選択なしのままにする。
+// （検索に一致しないカーソル下の行を、Enter で開かせないため）
 static void restoreHotRowAfterRefresh(HWND hWnd, int keepSelectedId) {
     if (keepSelectedId != 0) {
         for (size_t i = 0; i < g_listLayout.size(); ++i) {
@@ -6776,9 +6780,11 @@ static void restoreHotRowAfterRefresh(HWND hWnd, int keepSelectedId) {
                 break;
             }
         }
-        g_listKeySelected = (g_listHotRow >= 0);
+        g_listKeySelected = g_listHotRow >= 0 || listSearchHasTerms();
         return;
     }
+    if (g_listKeySelected && listSearchHasTerms()) return;  // 検索で決まった「選択なし」を保つ
+    g_listKeySelected = false;
     POINT pt;
     GetCursorPos(&pt);
     ScreenToClient(hWnd, &pt);
@@ -6822,7 +6828,7 @@ static void startListWatch(HWND trayWnd, HWND hWnd) {
 // anchor は新規表示の基準点をカーソル座標の代わりに与える指定だ。（ショートカットキーで開くときのトレイアイコンの位置。
 // 組み直しでは無視する）
 // 離脱監視の状態（猶予・タイマー）は引き継ぐ。ホット行は、キーで選んだ行なら同じチケットの行へ移し
-// （一覧から消えたら選択を外す）、それ以外は現在のカーソル位置から求め直す。
+// （一覧から消えたら選択を外す）、検索の一致がなく選択なしならそのまま、それ以外は現在のカーソル位置から求め直す。
 // 登録欄（登録先の確定時）は常に末尾の行で、作業領域による打ち切りでも必ず残す。
 // 検索欄（Ctrl+F で表示中のみ）は常に先頭の行に置き、一致した行の着色は組み直しのたびに判定し直す。
 // 子コントロールは組み直しのたびに置き直し、入力中の内容とフォーカスはそのまま保つ。

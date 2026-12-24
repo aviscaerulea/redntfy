@@ -1373,6 +1373,11 @@ static void testListNavigation() {
     g_issueItems.clear();
     g_listLayout.clear();
     g_listHotRow = -1;
+    // 移動先が無ければ「選択なし」になり、キー操作の結果として扱う
+    g_listKeySelected = false;
+    selectFirstListTarget();
+    CHECK(g_listHotRow == -1);
+    CHECK(g_listKeySelected);
     g_listKeySelected = false;
 }
 
