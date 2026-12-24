@@ -8508,6 +8508,14 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
     }
 }
 
+// 現在の時（JST）に対応する schedule の値（1 時間あたりのポーリング回数。0 = 休止）を返す
+// 取得には時間がかかり時の境界をまたぎ得るため、次回の計算では取得後に呼び直す。
+static int currentPollsPerHour(const Config& cfg) {
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    return cfg.schedule[utcToJst(st).wHour];
+}
+
 // ポーリングスレッド本体
 //
 // メインスレッドからポーリング処理（HTTP I/O）を分離し、UI（右クリックメニュー等）の
@@ -8532,10 +8540,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
 
     while (!g_shutdownRequested) {
         try {
-            SYSTEMTIME utcNow;
-            GetSystemTime(&utcNow);
-            auto jstNow = utcToJst(utcNow);
-            int pollsPerHour = cfg.schedule[jstNow.wHour];
+            const int pollsPerHour = currentPollsPerHour(cfg);
 
             // 休止時間帯（0）は取得せず次の正時まで待機する。強制・stale 判定より先に評価する
             // ことで、休止中はどのトリガーでもポーリングしない。（schedule の 0 を最優先とする）
@@ -8632,7 +8637,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
             }
 
             writeLog("poll: " + std::to_string(issues.size()) + " issues ("
-                + std::to_string(elapsed) + "ms), next: " + nextPollTimeStr(pollsPerHour));
+                + std::to_string(elapsed) + "ms), next: " + nextPollTimeStr(currentPollsPerHour(cfg)));
 
             // 表示・判定用の属性を取得後に一括で付与する
             // assignedToGroup：一覧の 👥 マーカー用
@@ -8674,7 +8679,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 showPollDoneToast(outcome.mutedOwn);
 
             g_lastPollTick.store(GetTickCount64());
-            waitInterruptible(calcSleepUntilNextPoll(pollsPerHour));
+            waitInterruptible(calcSleepUntilNextPoll(currentPollsPerHour(cfg)));
         }
         catch (...) {
             writeLog("unexpected error in polling loop");
