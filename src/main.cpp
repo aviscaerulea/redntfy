@@ -3100,6 +3100,7 @@ static void loadWavAndNormalize(const std::wstring& exeDir, const Config& cfg) {
                     writeLog("loadWavAndNormalize: unsupported format, only 16bit PCM WAV is supported");
                     goto cleanup;
                 }
+                wavFmt.cbSize = 0;  // PCM に拡張部はない。（WASAPI は PCM でも cbSize を参照する）
                 hasFmt = true;
             }
             else if (memcmp(id, "data", 4) == 0) {
