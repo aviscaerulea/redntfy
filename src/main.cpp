@@ -2219,7 +2219,10 @@ static std::wstring issuesFilterQuery(int queryId) {
 // ページ取得の合間にチケットが更新されると順位が動き、オフセット走査で同一チケットの
 // 重複や取りこぼしが起きる。取りこぼしは次回ポーリングで「新規」誤通知になるため、
 // ページング中に順位が変わらない安定キー id で走査する。（表示順には使わない）
-// ただし順位の安定は「走査済みページからのチケット離脱による前詰め」を防げない。
+// ただし保存クエリに group_by があると、Redmine はその列を sort=id より優先し、API からは解除できない。
+// 走査中にその列の値が変わると順位が動き、総数が同じまま重複と取りこぼしが起きるため、
+// 同じ id を 2 回受信したら部分結果を破棄して先頭ページから取り直す。
+// また順位の安定は「走査済みページからのチケット離脱による前詰め」を防げない。
 // 前詰めが起きると offset 境界の 1 件が飛び、total_count も同数減るため
 // 末尾の offset < total チェックでは構造的に検出できない。そこで全ページで
 // total_count の不変を検証し、変化したら部分結果を破棄して先頭ページから取り直す。
@@ -2241,13 +2244,14 @@ static bool fetchQueryIssues(const Config& cfg, int queryId, std::vector<Issue>&
     outIssues.clear();
 
     const std::string logTag = "fetchQueryIssues(" + std::to_string(queryId) + ")";
-    // total_count の変化による先頭からの取り直しの上限。超えたら失敗を返し次回ポーリングに委ねる。
+    // total_count の変化か id の重複による先頭からの取り直しの上限。超えたら失敗を返し次回ポーリングに委ねる。
     // （更新の多い Redmine で毎回失敗にならないよう 3 回まで許す。1 回の取り直しは 100 件単位の
     // 数ページで、変化がそれだけ続くのはまれ）
     static constexpr int PAGING_RESTART_MAX = 3;
     int restarts = 0;
     int offset = 0;
     int total  = -1;  // 初回ページの total_count で確定する（-1 は未確定）
+    std::unordered_set<int> seenIds;  // 受信済みのチケット id（ページ間の重複の検出用）
     // do-while にしないのは、取り直しの continue が末尾条件（offset < total）へ飛び、
     // 0 < -1 でループを抜けて空の結果を成功にしてしまうため。終了判定は末尾に明示する
     for (;;) {
@@ -2265,29 +2269,40 @@ static bool fetchQueryIssues(const Config& cfg, int queryId, std::vector<Issue>&
                 writeLog(logTag + ": API error response");
                 return false;
             }
-            // total_count がページ間で変化した＝走査中に集合が増減した。前詰めによる
-            // 取りこぼしの可能性があるため、部分結果を破棄して先頭ページから取り直す
+            // total_count がページ間で変化した＝走査中に集合が増減した。同じ id を 2 回受信した＝走査中に
+            // 順位が動いた。どちらも取りこぼしの可能性があるため、部分結果を破棄して先頭ページから取り直す
+            std::string restartReason;
             const int pageTotal = static_cast<int>(obj.GetNamedNumber(L"total_count", 0));
             if (total < 0) {
                 total = pageTotal;
             }
             else if (pageTotal != total) {
-                writeLog(logTag + ": total_count changed during paging ("
-                    + std::to_string(total) + " -> " + std::to_string(pageTotal)
-                    + "), " + (restarts < PAGING_RESTART_MAX ? "restarting" : "discarded"));
+                restartReason = "total_count changed during paging (" + std::to_string(total)
+                    + " -> " + std::to_string(pageTotal) + ")";
+            }
+            if (restartReason.empty()) {
+                auto arr = obj.GetNamedArray(L"issues");
+                if (arr.Size() == 0) break;  // total_count 不整合による無限ループ防止
+                for (auto item : arr) {
+                    auto is = parseIssueObject(cfg, item.GetObject());
+                    if (is.id > 0 && !seenIds.insert(is.id).second) {
+                        restartReason = "duplicate issue id " + std::to_string(is.id) + " during paging";
+                        break;
+                    }
+                    if (is.id > 0 && !is.updatedOn.empty()) outIssues.push_back(std::move(is));
+                }
+                offset += static_cast<int>(arr.Size());
+            }
+            if (!restartReason.empty()) {
+                writeLog(logTag + ": " + restartReason + ", "
+                    + (restarts < PAGING_RESTART_MAX ? "restarting" : "discarded"));
                 if (restarts++ >= PAGING_RESTART_MAX || g_shutdownRequested) return false;
                 outIssues.clear();
+                seenIds.clear();
                 offset = 0;
                 total  = -1;
                 continue;
             }
-            auto arr = obj.GetNamedArray(L"issues");
-            if (arr.Size() == 0) break;  // total_count 不整合による無限ループ防止
-            for (auto item : arr) {
-                auto is = parseIssueObject(cfg, item.GetObject());
-                if (is.id > 0 && !is.updatedOn.empty()) outIssues.push_back(std::move(is));
-            }
-            offset += static_cast<int>(arr.Size());
         }
         catch (...) {
             writeLog(logTag + ": unexpected JSON structure");
