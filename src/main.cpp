@@ -7904,7 +7904,10 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
         updateRegisterControls();
         const bool searchFocused = g_searchActive && GetFocus() == g_searchEdit;
-        if (g_listInputMode && g_regEdit && !searchFocused) SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
+        // ショートカットキーで開いた一覧で、一覧自体が行選択のキーを受けている（WM_SETFOCUS と同じ条件）
+        const bool rowFocused = g_listKeyboardOpened && !g_searchActive && GetFocus() == g_listWnd;
+        if (g_listInputMode && g_regEdit && !searchFocused && !rowFocused)
+            SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
         return 0;
     }
     // 行メニューからの更新の完了通知（成功か、終了できなくてもコメントが記録された場合に、即時ポーリングで一覧へ反映する）
