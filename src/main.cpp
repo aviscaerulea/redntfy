@@ -339,6 +339,11 @@ static bool      g_iconHovered       = false;
 static bool      g_hoverSuppressed   = false;
 static bool      g_trayV4            = false;
 
+// 行の右クリックメニュー（と終了の確認ダイアログ）の表示中
+// モーダルループ中も IDT_LIST_WATCH は配送され、カーソルがメニュー上（一覧の矩形外）にあると
+// 離脱と数えて一覧を閉じてしまうため、この間は離脱監視を止める。
+static bool  g_rowMenuOpen = false;
+
 // スリープ復帰・ロック解除・NIC 変化時の即時ポーリングフラグ
 static std::atomic<bool> g_forcePoll{false};
 
@@ -4998,7 +5003,7 @@ static void showTrayContextMenu(HWND hWnd) {
 
 // トレイアイコンホバー時のチケット一覧表示
 // 契約：IDT_HOVER_TRIGGER の発火（または hover_delay_ms = 0 の即時経路）からのみ呼ばれる。
-// 無効モード・トグル OFF（「マウスホバーで一覧を自動表示」）・表示中・再表示抑止中・
+// 行メニューと終了の確認ダイアログの表示中・無効モード・トグル OFF（「マウスホバーで一覧を自動表示」）・表示中・再表示抑止中・
 // 非ホバー状態は無反応。
 // カーソルがアイコン上にあることは OS のホバー状態（g_iconHovered）で確認する。
 // 遅延中にアイコンを離れたケースは NIN_POPUPCLOSE がタイマーを取り消すため通常はここへ来ない。
@@ -5006,6 +5011,7 @@ static void showTrayContextMenu(HWND hWnd) {
 // （カーソル座標とアイコン矩形の突き合わせは、DPI 非対応プロセスでは表示スケール 100% 超の
 // 環境で座標系が食い違い成立しないため行わない）
 static void handleTrayHover(HWND hWnd) {
+    if (g_rowMenuOpen)                return;
     if (isDisabled())                 return;
     if (!g_hoverPopupEnabled.load())  return;
     if (g_popupShowing.load())        return;
@@ -5028,7 +5034,10 @@ static void handleTrayHover(HWND hWnd) {
 // ポップアップは非アクティブでマウスキャプチャも取らないため、アイコンのクリックは
 // 表示中でも通常どおりここへ届く。（モーダルメニュー時代の解除補正は不要）
 // 無効モード中は表示しない。（ポーリング停止中で出すものがない）
+// 行メニューと終了の確認ダイアログの表示中（g_rowMenuOpen）は、開閉とも何もしない。
+// （ダイアログの表示中に開き直すと、無効化した一覧が最前面に重なるため）
 static void handleTrayLeftClick(HWND hWnd) {
+    if (g_rowMenuOpen) return;
     if (g_popupShowing.load()) {
         DWORD guard = g_hoverClickGuardMs.load();
         if (g_hoverShownAt != 0 && guard != 0 &&
@@ -5905,8 +5914,9 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // 検索モードでないときの Esc・表示中のショートカットキー・入力モード中の Alt+F4・
 // トレイの右クリックメニューの表示・無効モードへの遷移。（検索モード中の Esc は検索の解除）
 // 起点によらず同一ルール。
-// 唯一の例外として、ホバー自動表示から hover_click_guard_ms 以内のアイコン左クリックは
-// 無視する。（詳細は handleTrayLeftClick を参照）
+// 例外は 2 つ。ホバー自動表示から hover_click_guard_ms 以内のアイコン左クリックは無視する。
+// 行メニューと終了の確認ダイアログの表示中は、アイコンの左クリックとホバーを無視する。
+// （詳細は handleTrayLeftClick を参照）
 
 // 一覧ポップアップのウィンドウクラス名
 static constexpr wchar_t LIST_WND_CLASS[] = L"redntfy_list";
@@ -5939,11 +5949,6 @@ static POINT g_listAnchor = {};                  // 表示位置の基準（新�
 static bool  g_listInOverflow = false;           // 新規表示時にアイコンがフライアウト内にあったか（組み直しで再利用）
 static RECT  g_listOverflowRect = {};            // そのときのフライアウト矩形
 static bool  g_listInputMode = false;            // 入力モード（登録欄・検索欄のクリックか Ctrl+F で一覧をアクティブ化している間）
-// 行の右クリックメニュー（と終了の確認ダイアログ）の表示中
-// モーダルループ中も IDT_LIST_WATCH は配送され、カーソルがメニュー上（一覧の矩形外）にあると
-// 離脱と数えて一覧を閉じてしまうため、この間は離脱監視を止める。
-static bool  g_rowMenuOpen = false;
-
 // 一覧の検索（Ctrl+F）
 // 一覧は非アクティブでキーが届かないため、Ctrl+F は表示中だけトレイウィンドウのホットキーとして登録する。
 // （表示中は前面アプリの Ctrl+F より優先する。登録は showListPopup の新規表示時、解除は hideListPopup）
