@@ -13,8 +13,8 @@ tasks:
   default:
     desc: クリーンビルドを実行
     cmds:
-      - task clean
-      - task build
+      - task: clean
+      - task: build
 
   kill:
     desc: 実行中のアプリケーションを強制終了（起動していない場合は無視）
