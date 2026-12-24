@@ -8364,6 +8364,7 @@ struct PollSession {
 // 呼び出し側は休止時間帯の判定より後に呼ぶこと。（休止中はネットワークに触れない）
 // manualTriggered はバージョン欄情報のキャッシュ破棄条件。（「今すぐ更新」で強制再取得）
 static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTriggered) {
+    if (g_shutdownRequested) return;  // 各取得は HTTP を伴うため、終了要求が来たら残りを始めない
     // 自分の user id を確定する。（失敗時 0 = 自分の操作の除外判定なし）
     // 自動起動直後などネットワーク未接続で失敗した場合に備え、取得できるまで毎回試みる
     if (g_myUserId == 0) {
@@ -8371,6 +8372,7 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
         if (g_myUserId != 0) writeLog("my user id: " + std::to_string(g_myUserId.load()));
     }
 
+    if (g_shutdownRequested) return;
     // グループ担当マーカーの判定集合を確定する（user id 取得後に 1 回）
     // /groups.json は admin 権限が必要なため、403 なら自分の所属グループへ縮退する。
     // （他グループ宛の判定は漏れるが誤判定はしない）接続エラーは次回ポーリングで再試行。
@@ -8388,6 +8390,7 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
         }
     }
 
+    if (g_shutdownRequested) return;
     // 登録先の自動判定（register_project 未設定時のみ。user id 取得後に確定するまで毎回試みる）
     // ログイン名から作った識別子のプロジェクトが実在すれば登録先とする。403・404 は「無い」で確定し、
     // それ以外の失敗は次回ポーリングで再試行する。確定した回のポーリング後の組み直しで登録欄が現れる
@@ -8415,6 +8418,7 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
         }
     }
 
+    if (g_shutdownRequested) return;
     // 登録先プロジェクトの表示名を確定する（一覧で {project} を省く判定用。セッション 1 回）
     // 明示値と自動判定の確定値を同じ経路で扱うため、上の存在確認の応答は流用しない。
     // 403・404 は名前なしで確定（省略しない）、それ以外の失敗は次回ポーリングで再試行する。
@@ -8464,6 +8468,7 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
                                  : "version metadata cache cleared (interval)");
     }
 
+    if (g_shutdownRequested) return;
     // バージョン欄が有効なトラッカー集合を確定する（起動時と、上のキャッシュ破棄後）
     // バージョンフィルタが「欄の無いチケット」を誤って除外しないための判定材料。
     // 接続エラーは次回ポーリングで再試行する。（その間は前回の集合を使い続ける）
@@ -8477,6 +8482,7 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
         }
     }
 
+    if (g_shutdownRequested) return;
     // 優先度の一覧と順位表を確定する（セッション 1 回。接続エラーは次回ポーリングで再試行）
     // 未確定の間は buildListRows が priority id を順位にして縮退し、登録欄は優先度コンボを隠す
     if (!s.prioritiesResolved) {
@@ -8569,6 +8575,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
             // 判定材料の確定・更新（HTTP を伴う）。休止時間帯とクールダウンの判定より後に置き、
             // 休止中と、NIC 変化の連発で延期した回には HTTP 要求を送らない。
             resolvePollMetadata(cfg, session, manualTriggered);
+            if (g_shutdownRequested) break;
 
             // 復帰起点の判定はクールダウンの延期より後で消費する。（延期した回に消費すると、
             // 延期後の取得が復帰起点と分からず、回線の再確立前の失敗で Toast が出る）
