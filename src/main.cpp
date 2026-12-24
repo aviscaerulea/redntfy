@@ -9,8 +9,8 @@
  * query_ids 省略時はフォールバックモードとして、自分（と所属グループ）が担当のオープンチケットを追跡する。
  * schedule は 0 時〜23 時の 24 要素配列。（回/時、0 でその時間帯は休止）
  * 追跡集合への新規流入と既知チケットの updated_on 進行・新クエリ流入を Toast 通知と音声で知らせる。
- * 自分が起票したチケットの流入（author.id で判定）は通知しない。
- * 自分の操作による更新と、前回ポーリング以降の自分の更新が原因の流入（最終 journal の user.id で判定）も通知しない。
+ * トレイメニュー「自分の操作による更新を通知しない」（既定 ON）が ON の間は、自分が起票したチケットの流入（author.id で判定）と、
+ * 自分の操作による更新、前回ポーリング以降の自分の更新が原因の流入（最終 journal の user.id で判定）を通知しない。
  * 検知済み状態は「チケット id → updated_on ＋所属クエリ集合」を state.json（v2）に永続化して重複通知を防ぐ。
  * トレイアイコンのホバー・左クリック、またはショートカットキー（[app] toggle_hotkey）で、フォーカスを奪わない非アクティブの自前ポップアップに
  * 未処理チケットの一覧を表示し、行の右クリックで行メニュー（各形式のコピー、ピン留め・非表示・通常の
@@ -20,7 +20,7 @@
  * 「非表示チケットを除外」トグル ON で一覧からも出さない。
  * 登録先プロジェクト（register_project、未設定ならログイン名と同じ識別子のプロジェクト）が
  * ある場合は、一覧末尾の登録欄から件名・優先度・期日（と任意の説明）を入力して
- * 自分担当のチケットを登録できる。（登録欄のクリック時だけ一覧をアクティブ化してキー入力を受ける）
+ * 自分担当のチケットを登録できる。（登録欄のクリックで一覧をアクティブ化してキー入力を受ける）
  *
  * 終了コード：
  *   0  - 正常終了（トレイメニューの「終了」、または新インスタンス起動時の終了要求による）
@@ -175,7 +175,7 @@ static constexpr UINT IDM_ASSIGNED_TO_ME      = 40011; // 担当が自分個人�
 static constexpr UINT IDM_UPDATE_NOW          = 40012; // 休止時間帯・クールダウンを無視した即時ポーリング
 // 40013（旧 IDM_SORT_BY_DUE）は欠番。並び順はサブメニュー「並び順」のラジオへ移行した
 static constexpr UINT IDM_EXCLUDE_NO_VERSION  = 40014; // バージョン未指定を一覧・バッジ・通知から除外するトグル（期日ありは例外的に残す）
-static constexpr UINT IDM_MUTE_OWN_CHANGES    = 40015; // 自分の操作による起票・更新を通知抑止するトグル（一覧・バッジは変更しない）
+static constexpr UINT IDM_MUTE_OWN_CHANGES    = 40015; // 自分の操作による起票・更新を通知抑止するトグル（一覧に出す行は変更しない）
 static constexpr UINT IDM_OPEN_GUIDE          = 40016; // セットアップガイド（GitHub Pages）を開く
 static constexpr UINT IDM_EXCLUDE_HIDDEN      = 40017; // 非表示チケットを一覧から除外するトグル（OFF はグレー＋取消線で表示）
 static constexpr UINT IDM_HOVER_POPUP         = 40018; // ホバーで一覧を自動表示するトグル（OFF でも左クリックでは開ける）
@@ -301,7 +301,8 @@ static std::atomic<bool> g_hoverPopupEnabled{true};
 // selectNotifyTargets の 3 か所の判定（新規流入の起票者、新規流入の直近更新者、既存更新の更新者）を
 // 一括で ON/OFF する。抑止対象になったチケットも state.json には全件記録するため、
 // OFF に戻したときに再通知は起きない。抑止した件数は「今すぐ更新」の応答 Toast に出す。
-// 一覧・バッジ・並び順は本トグルの影響を受けない。（表示ではなく通知のみを制御する）
+// 一覧に出す行と並び順は本トグルの影響を受けない。
+// 抑止したチケットは未読に記録しないため、以後のポーリングのバッジと一覧の太字には影響する。
 static std::atomic<bool> g_muteOwnChanges{true};
 
 // トレイウィンドウのハンドル（メインスレッドで作成し、ポーリングスレッドなどのワーカースレッドが参照）
@@ -403,8 +404,9 @@ static UINT WM_TASKBAR_CREATED = 0;
 // 一覧の表示に使うチケットの属性（Issue と PinEntry の共通部分）
 // 取得集合のチケット（Issue）とピン留めのキャッシュ（PinEntry）が同じ属性を持つため、
 // 基底にまとめて一覧行の組み立て（buildListRows）とピンへの複写（setIssueState）を 1 経路にする。
-// フィールドを足すときはここに足せば、両方の型と複写に同時に効く。（savePins・loadPins の
-// 入出力だけは永続化の形式のため個別に追記する）
+// フィールドを足すときはここに足せば、両方の型と setIssueState でのピンへの複写に同時に効く。
+// （個別の追記が要るのは、永続化の形式を持つ savePins・loadPins の入出力、未確定の値で保存済みの値を
+// 潰さないよう項目ごとに書き込む refreshPins、一覧の行に使う属性なら ListRow と buildListRows の baseRow）
 // updated_on は UTC ISO 8601（"YYYY-MM-DDTHH:MM:SSZ"）のため、文字列の辞書順比較で新旧を判定できる。
 struct IssueView {
     int         id        = 0;
@@ -414,7 +416,7 @@ struct IssueView {
     bool        closed    = false; // status.is_closed（一覧で打ち消し線表示）
     std::string dueDate;           // due_date（"YYYY-MM-DD"、期限なしは空。一覧の日付表示に使う）
     std::string createdOn;         // created_on（UTC ISO 8601。作成日順の並べ替えと ✨ の判定に使う。辞書順比較可。旧形式のピンは空で ✨ なし）
-    int         priorityId = 0;    // priority.id（優先度順の並べ替え専用。0 = 不明）
+    int         priorityId = 0;    // priority.id（優先度順の並べ替え・行背景の強調・行メニューの現在値に使う。0 = 不明）
     bool assignedToGroup = false;  // 担当がグループ（一覧の 👥 マーカー。取得後にグループ id 集合と突合して設定）
     bool isBugTracker    = false;  // トラッカーが bug_trackers に一致（一覧の 💥 マーカー。パース時に判定）
     // 最終更新者・起票者・最後のコメント投稿者の表示名（resolveUpdaters が journals から確定する）
@@ -445,7 +447,8 @@ struct Issue : IssueView {
     // false のチケットは「バージョン未指定の除外」の対象にしない。（設定しようがないため）
     // 不明・判定不能時は true = 従来どおり除外対象。
     bool hasVersionField = true;
-    // 最終更新者（resolveUpdaters が journals から確定する。journal なしは起票者で代替。表示名は IssueView）
+    // 最終更新者（resolveUpdaters が journals から確定する。journal なし・journal を伴わない更新では 0 と空のまま。
+    // 起票者で代替するのは IssueView の表示名だけ）
     int         updaterId = 0;     // 自分の操作による通知の抑止判定に使う（0 = 未確定）
     std::string updaterName;       // フルネーム（Toast の「更新：○○」表示用）
     // 最後の主要変更（説明・担当者・ステータスの変更かコメントの journal。一覧の 🆙 用。resolveUpdaters が確定）
@@ -512,7 +515,7 @@ struct Config {
     int closeStatusId = 0;
 
     // 添字は JST（UTC+9）固定の時。OS のタイムゾーン設定に依存しない。
-    // 待機時間の計算とログ表示はローカル時刻基準。
+    // 待機時間の計算と、ログに出す次回ポーリング予定時刻はローカル時刻基準。
     std::vector<int>          schedule;         // 24 要素（0 時〜23 時の 1 時間あたりポーリング回数、0 で休止）
     int                       listLimit;        // 一覧の非ピン表示件数（デフォルト 20。ピンと非表示は本値の予算外）
     // 一覧の行フォーマット（解析済みトークン列。既定は LIST_FORMAT_DEFAULT）
@@ -1259,7 +1262,7 @@ struct StateEntry {
     // 最終更新者のキャッシュ（updated_on が変わっていなければ journals を引き直さないため）
     int              updaterId = 0;
     std::string      updaterDisplay;
-    std::string      updaterFirst;  // 名（旧形式はキー不在＝空で読まれ、チケット更新時に埋まる）
+    std::string      updaterFirst;  // 名（旧形式はキー不在＝空で読まれるが、author も空のためキャッシュミスして取り直す）
     // 起票者と最後のコメント投稿者の姓（旧形式はキー不在＝空で読まれ、author が空のため
     // キャッシュミスして journals を取り直す）
     std::string      authorDisplay;
@@ -1685,7 +1688,7 @@ static std::wstring readEnvVar(const wchar_t* name) {
     if (size == 0) return {};
     std::wstring value(size, L'\0');
     DWORD len = GetEnvironmentVariableW(name, value.data(), size);
-    if (len == 0 || len >= size) return {};  // 2 回の呼び出しの間に値が変わった場合も空扱い
+    if (len == 0 || len >= size) return {};  // 2 回の呼び出しの間に値が消えたか長くなった場合も空扱い
     value.resize(len);
     return value;
 }
@@ -1987,9 +1990,9 @@ static Issue parseIssueObject(const Config& cfg,
         auto v = obj.GetNamedValue(L"due_date", nullptr);
         if (v && v.ValueType() == JsonValueType::String) is.dueDate = winrt::to_string(v.GetString());
     }
-    // created_on は作成日順の並べ替え専用。updated_on と同じ UTC ISO 8601 で辞書順比較できる
+    // created_on は作成日順の並べ替えと ✨ の判定に使う。updated_on と同じ UTC ISO 8601 で辞書順比較できる
     is.createdOn = winrt::to_string(obj.GetNamedString(L"created_on", L""));
-    // priority は include 指定なしで常に含まれる。id だけを優先度順の順位解決に使う
+    // priority は include 指定なしで常に含まれる。name は使わず id だけを保持する
     if (obj.HasKey(L"priority")) {
         auto pr = obj.GetNamedObject(L"priority", nullptr);
         if (pr) is.priorityId = static_cast<int>(pr.GetNamedNumber(L"id", 0));
@@ -4178,7 +4181,7 @@ struct IssueItem {
     bool         pinned = false; // ピン留め中（マーカー列の描画条件。行メニューでの遷移時にもその場で更新する）
     bool         hidden = false; // 非表示（グレー＋取消線描画の条件。行メニューでの遷移時にもその場で更新する）
     bool         closed = false; // クローズ済（打ち消し線の描画条件）
-    PriorityHighlight priorityHighlight = PriorityHighlight::None;  // 行背景の強調段階（非表示・クローズ済み・hot の行では描画側が無視する）
+    PriorityHighlight priorityHighlight = PriorityHighlight::None;  // 行背景の強調段階（非表示・クローズ済み・検索一致・hot の行では描画側が無視する）
     bool         searchHit = false;  // 検索欄の文字列を label に含む（行背景の検索色の条件。applySearchHits が更新する）
 };
 static std::vector<IssueItem> g_issueItems;
@@ -4287,7 +4290,7 @@ static bool ensurePinD2D(HDC hdc) {
 }
 
 // ピンマーカー（📌）をカラー絵文字で描画する
-// rect はマーカー列の矩形。（幅は GDI 計測値）bgColor はメニュー背景色（AA の合成先を実背景に
+// rect はマーカー列の矩形。（幅は GDI 計測値）bgColor は行の背景色（AA の合成先を実背景に
 // 一致させる）、fgColor はカラーフォント非対応で単色描画に落ちた場合の文字色。
 // 戻り値 false は GDI フォールバックが必要なことを表す。
 static bool drawPinMarkColor(HDC hdc, const RECT& rect, COLORREF bgColor, COLORREF fgColor) {
@@ -4664,9 +4667,11 @@ static bool isNewerVersion(const std::wstring& a, const std::wstring& b) {
 
 // ワーカースレッド用 WinRT アパートメントの RAII ガード
 // init_apartment は hresult_error を投げ得る。スレッドの未捕捉例外は std::terminate で
-// プロセス全体を落とすため、例外を吸収して成否を ok に持つ。呼び出し側は ok が false なら
-// ログを残してスレッドを終える。デストラクタは初期化成功時のみ uninit_apartment を呼ぶので、
-// 早期 return でも解放漏れ・過剰解放が起きない。
+// プロセス全体を落とすため、例外を吸収して成否を ok に持つ。
+// checkForUpdates と pollThreadFunc は ok が false ならログを残してスレッドを終える。
+// 送信スレッド（registerIssueThreadFunc・issueUpdateThreadFunc）は HTTP 送信と完了通知を続け、
+// Toast など ok を条件にした処理だけを飛ばす。
+// デストラクタは初期化成功時のみ uninit_apartment を呼ぶので、早期 return でも解放漏れ・過剰解放が起きない。
 struct WinRtApartment {
     bool ok = false;
     WinRtApartment() {
@@ -5030,8 +5035,8 @@ static void handleTrayCommand(UINT id) {
     if (id == IDM_MUTE_OWN_CHANGES) {
         g_muteOwnChanges.store(!g_muteOwnChanges.load());
         writeRegDword(REG_MUTE_OWN_CHANGES, g_muteOwnChanges.load() ? 1u : 0u);
-        // 通知経路のみを切り替える設定で、一覧・バッジは影響を受けない。
-        // 表示側の再計算も再ポーリングも不要。次回ポーリング以降の通知に効く。
+        // 切り替えた時点では一覧・バッジは変わらない。
+        // 表示側の再計算も再ポーリングも不要。次回ポーリング以降の通知と未読の記録に効く。
         return;
     }
     if (id == IDM_EXCLUDE_NO_VERSION) {
@@ -5887,7 +5892,7 @@ static constexpr int HOTKEY_ID_NAV_DOWN       = 3;
 static constexpr int HOTKEY_ID_NAV_ENTER      = 4;
 static constexpr int HOTKEY_ID_NAV_CTRL_ENTER = 5;
 static constexpr int HOTKEY_ID_NAV_ESC        = 6;
-// 一覧の表示・非表示を切り替えるグローバルショートカットキー（[app] toggle_hotkey。起動時に 1 回登録し、常駐中は保持する）
+// 一覧の表示・非表示を切り替えるグローバルショートカットキー（[app] toggle_hotkey。起動時に 1 回登録し、無効モードへの遷移で解除するまで保持する）
 static constexpr int HOTKEY_ID_TOGGLE         = 7;
 static bool  g_navHotkeysRegistered = false;
 // ホット行をキーで選んだか（組み直しで選択をチケット id で引き継ぎ、マウスの離脱で選択を消さない判定。
