@@ -1574,7 +1574,9 @@ static std::vector<FormatToken> parseListFormat(const std::wstring& fmt) {
         size_t close = fmt.find(L'}', pos);
         if (close == std::wstring::npos) {
             // 閉じ括弧なし。残り全部をリテラルへ
-            lit += fmt.substr(pos);
+            std::wstring raw = fmt.substr(pos);
+            writeLog("config: list_format unrecognized placeholder: " + wideToUtf8(raw));
+            lit += raw;
             break;
         }
         std::wstring inner = fmt.substr(pos + 1, close - pos - 1);
