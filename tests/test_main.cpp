@@ -1071,7 +1071,7 @@ static void testBuildListRowsSortPriorityDue() {
     g_currentConfig.listLimit = savedLimit;
 }
 
-// 最終 journal と updated_on の突き合わせ（journal を伴わない更新の検出）
+// journal の created_on と updated_on の突き合わせ（journal を伴わない更新の検出）
 static void testJournalMatchesUpdate() {
     CHECK(isoUtcToEpoch("1970-01-01T00:00:00Z") == 0);
     CHECK(isoUtcToEpoch("1970-01-01T00:01:05Z") == 65);
@@ -1087,6 +1087,29 @@ static void testJournalMatchesUpdate() {
     // 解釈不能は一致扱い（既存の挙動を変えない）
     CHECK(journalMatchesUpdate("", "2026-08-01T10:00:00Z"));
     CHECK(journalMatchesUpdate("2026-08-01T10:00:00Z", ""));
+}
+
+// 一覧取得時点の updated_on を作った journal の選択（一覧の取得後に入った更新の除外）
+static void testSelectUpdaterJournal() {
+    using Index = std::optional<size_t>;
+    const std::string before2 = "2026-08-01T09:59:58Z";
+    const std::string listOn  = "2026-08-01T10:00:00Z";
+    const std::string after1  = "2026-08-01T10:00:01Z";
+    const std::string after2  = "2026-08-01T10:00:02Z";
+    const std::string after3  = "2026-08-01T10:00:03Z";
+    const std::string after4  = "2026-08-01T10:00:04Z";
+    const std::string after6  = "2026-08-01T10:00:06Z";
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, listOn) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, after3) == Index(0));
+    CHECK(selectUpdaterJournal({listOn, after1, after1}, listOn, after1) == Index(0));
+    CHECK(selectUpdaterJournal({after1, after4}, listOn, after4) == Index(0));
+    CHECK(selectUpdaterJournal({before2, after2}, listOn, after2) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, listOn}, listOn, after6) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after6}, listOn, after6) == Index(0));
+    CHECK(!selectUpdaterJournal({after6}, listOn, after6));
+    CHECK(!selectUpdaterJournal({}, listOn, listOn));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, "") == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after3}, "", after3) == Index(1));
 }
 
 // 指定時刻から指定時間以内か（一覧の ✨・🆙 マーカー）
@@ -1411,6 +1434,7 @@ int main() {
     testRoundToDivisorOf60();
     testReadSchedule();
     testJournalMatchesUpdate();
+    testSelectUpdaterJournal();
     testIsWithinHours();
     testNewMarkOf();
     testPriorityHighlightOf();

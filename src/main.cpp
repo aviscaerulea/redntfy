@@ -10,7 +10,7 @@
  * schedule は 0 時〜23 時の 24 要素配列。（回/時、0 でその時間帯は休止）
  * 追跡集合への新規流入と既知チケットの updated_on 進行・新クエリ流入を Toast 通知と音声で知らせる。
  * トレイメニュー「自分の操作による更新を通知しない」（既定 ON）が ON の間は、自分が起票したチケットの流入（author.id で判定）と、
- * 自分の操作による更新、前回ポーリング以降の自分の更新が原因の流入（最終 journal の user.id で判定）を通知しない。
+ * 自分の操作による更新、前回ポーリング以降の自分の更新が原因の流入（一覧取得時点の updated_on を作った journal の user.id で判定）を通知しない。
  * 検知済み状態は「チケット id → updated_on ＋所属クエリ集合」を state.json（v2）に永続化して重複通知を防ぐ。
  * トレイアイコンのホバー・左クリック、またはショートカットキー（[app] toggle_hotkey）で、フォーカスを奪わない非アクティブの自前ポップアップに
  * 未処理チケットの一覧を表示し、行の右クリックで行メニュー（各形式のコピー、ピン留め・非表示・通常の
@@ -2450,11 +2450,11 @@ static PriorityHighlight priorityHighlightOf(int priorityId, const std::vector<P
     return PriorityHighlight::None;
 }
 
-// 最終 journal がチケットの updated_on を作った更新かを判定する
+// journal がチケットの updated_on を作った更新かを判定する
 // Redmine は issue を保存してから journal を保存するため同じ操作でも数秒ずれ得る。
 // 差が JOURNAL_MATCH_TOLERANCE_SEC を超える場合は、journal を作らない更新（子チケットの
 // 変更に伴う親の再計算や、閲覧権限のない private notes など）で updated_on だけが進んだと
-// みなし、最終 journal の作者を最終更新者として扱わない。
+// みなし、その journal の作者を最終更新者として扱わない。
 // どちらかが解釈不能なら一致とみなす。（判定不能を理由に既存の挙動を変えない）
 static constexpr long long JOURNAL_MATCH_TOLERANCE_SEC = 5;
 static bool journalMatchesUpdate(const std::string& journalCreatedOn, const std::string& updatedOn) {
@@ -2463,6 +2463,37 @@ static bool journalMatchesUpdate(const std::string& journalCreatedOn, const std:
     if (a < 0 || b < 0) return true;
     long long diff = b - a;
     return diff <= JOURNAL_MATCH_TOLERANCE_SEC && diff >= -JOURNAL_MATCH_TOLERANCE_SEC;
+}
+
+// 一覧取得時点の updated_on（listUpdatedOn）を作った journal の候補を選ぶ
+// createdOns は昇順に並べた journal の created_on で、戻り値はその添字。（候補がなければ nullopt）
+// 通常は、listUpdatedOn に許容幅を足した時刻までで最も新しい journal を選ぶ。
+// 詳細応答の updated_on（detailUpdatedOn）が listUpdatedOn より新しければ、一覧の取得後に更新が入っている。
+// その場合は listUpdatedOn との差が最小の journal を選び、同差なら新しい方を採る。
+// 日時を解釈できない journal は候補に含める。（journalMatchesUpdate と同じく既存の挙動に倒す）
+static std::optional<size_t> selectUpdaterJournal(const std::vector<std::string>& createdOns,
+                                                  const std::string& listUpdatedOn,
+                                                  const std::string& detailUpdatedOn)
+{
+    const long long listEpoch = isoUtcToEpoch(listUpdatedOn);
+    const bool updatedAfterList = listEpoch >= 0 && isoUtcToEpoch(detailUpdatedOn) > listEpoch;
+    std::optional<size_t> best;
+    long long bestDiff = 0;
+    for (size_t i = createdOns.size(); i-- > 0;) {
+        const long long created = isoUtcToEpoch(createdOns[i]);
+        if (created < 0 || listEpoch < 0) {
+            if (!best) best = i;
+            break;
+        }
+        if (created > listEpoch + JOURNAL_MATCH_TOLERANCE_SEC) continue;
+        const long long diff = created > listEpoch ? created - listEpoch : listEpoch - created;
+        if (!best || diff < bestDiff) {
+            best     = i;
+            bestDiff = diff;
+        }
+        if (!updatedAfterList) break;
+    }
+    return best;
 }
 
 // 最終更新者（一覧取得時点の updated_on を作った journal の更新者）
@@ -2513,7 +2544,8 @@ static bool journalChangesKeyAttr(const winrt::Windows::Data::Json::JsonObject& 
 // 取得失敗時は userId 0 のまま返し、呼び出し側の抑止判定は通知する側に倒れる。
 // 比較相手は詳細応答の updated_on でなく一覧側の値とする。（一覧の取得後に入った更新の投稿者を、
 // 一覧時点の updated_on と組にして state.json に残すと、同じ更新を 2 回通知するため）
-// listUpdatedOn 以前で最後の journal が listUpdatedOn と一致しない（journalMatchesUpdate が false）場合も
+// 一覧の取得後に入った更新は、次回のポーリングで updated_on が進んだときに扱う。
+// 選んだ journal（selectUpdaterJournal）が listUpdatedOn と一致しない（journalMatchesUpdate が false）場合も
 // userId 0 で返す。自分の古い journal を根拠に他人の更新を自分の操作として抑止しないため。
 // 一覧の {commenter} 用の最後のコメント投稿者と、🆙 用の最後の主要変更（説明・担当者・ステータスの変更かコメント）も同じ取得で返す。
 static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string& listUpdatedOn) {
@@ -2557,25 +2589,17 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string
                 break;
             }
         }
-        // 一覧の取得後に入った更新は選ばない。（次回のポーリングで updated_on が進んだときに扱う）
-        // 日時を解釈できない journal は候補に含める。（journalMatchesUpdate と同じく既存の挙動に倒す）
-        const long long listEpoch = isoUtcToEpoch(listUpdatedOn);
-        const JsonObject* last = nullptr;
-        std::string createdOn;
-        for (size_t i = journals.size(); i-- > 0;) {
-            createdOn = winrt::to_string(journals[i].GetNamedString(L"created_on", L""));
-            const long long created = isoUtcToEpoch(createdOn);
-            if (created < 0 || listEpoch < 0 || created <= listEpoch + JOURNAL_MATCH_TOLERANCE_SEC) {
-                last = &journals[i];
-                break;
-            }
-        }
-        if (!last || !journalMatchesUpdate(createdOn, listUpdatedOn)) {
+        std::vector<std::string> createdOns;
+        for (const auto& j : journals)
+            createdOns.push_back(winrt::to_string(j.GetNamedString(L"created_on", L"")));
+        const auto selected = selectUpdaterJournal(createdOns, listUpdatedOn,
+            winrt::to_string(issue.GetNamedString(L"updated_on", L"")));
+        if (!selected || !journalMatchesUpdate(createdOns[*selected], listUpdatedOn)) {
             writeLog("fetchLastUpdater(" + std::to_string(id)
                 + "): no journal matches updated_on; updater unknown");
             return lu;
         }
-        auto user = last->GetNamedObject(L"user", nullptr);
+        auto user = journals[*selected].GetNamedObject(L"user", nullptr);
         if (!user) return lu;
         lu.userId   = static_cast<int>(user.GetNamedNumber(L"id", 0));
         lu.userName = winrt::to_string(user.GetNamedString(L"name", L""));
@@ -8149,7 +8173,7 @@ static bool hasNewQueryEntry(const std::vector<int>& now, const std::vector<int>
 // いなかったクエリについては、そのクエリへの流入も、そのクエリだけに属するチケットの
 // 新規流入も検知しない。（設定追加直後の通知の嵐を防ぐ）
 // 自分が起票したチケットの流入は author.id で、自分の操作による更新と自分の更新が原因の
-// 流入は最終 journal の更新者 id で除外する。（myUserId == 0 のときは除外せず通知側に倒す）
+// 流入は、一覧取得時点の updated_on を作った journal の更新者 id で除外する。（myUserId == 0 のときは除外せず通知側に倒す）
 // この抑止は muteOwnChanges で一括 ON/OFF できる。OFF なら自分の起票・更新も通知する。
 // 担当者フィルタ ON なら、自分が担当でないチケットもあわせて除外する。
 // バージョンフィルタ ON なら、fixed_version 未指定かつ期日なしのチケットもあわせて除外する。（バージョン欄が無いチケットは除外しない）
