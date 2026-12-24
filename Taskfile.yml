@@ -29,34 +29,34 @@ tasks:
       - sh: '[ "{{.OUT_DIR}}" != "" ] && [ "{{.OUT_DIR}}" != "/" ]'
         msg: "OUT_DIR が空、またはルートディレクトリである。"
     cmds:
-      - rm -rf {{.OUT_DIR}}
+      - rm -rf "{{.OUT_DIR}}"
 
   copy-assets:
     desc: ビルド成果物ディレクトリへのアセットコピー
     internal: true
     cmds:
-      - cp {{.APP_NAME}}.toml {{.OUT_DIR}}/
-      - cp src/sound.wav {{.OUT_DIR}}/
-      - cp src/app.ico {{.OUT_DIR}}/
+      - cp {{.APP_NAME}}.toml "{{.OUT_DIR}}/"
+      - cp src/sound.wav "{{.OUT_DIR}}/"
+      - cp src/app.ico "{{.OUT_DIR}}/"
       # 接続情報を書いたローカル設定。VCS 管理外で存在しない環境があるためエラーを無視する。
       # ワイルドカード（*.local.*）にすると CLAUDE.local.md まで混入するため明示指定とする。
-      - cmd: cp -f {{.APP_NAME}}.local.toml {{.OUT_DIR}}/
+      - cmd: cp -f {{.APP_NAME}}.local.toml "{{.OUT_DIR}}/"
         ignore_error: true
 
   build:
     desc: 通常ビルド（out/redntfy.exe）
     deps: [kill]
     cmds:
-      - mkdir -p {{.OUT_DIR}}
-      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir {{.OUT_DIR}}
+      - mkdir -p "{{.OUT_DIR}}"
+      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}"
       - task: copy-assets
 
   test:
     desc: 単体テストをビルドして実行
     cmds:
-      - mkdir -p {{.OUT_DIR}}
+      - mkdir -p "{{.OUT_DIR}}"
       # ビルド直後の exe がウイルス対策ソフトに隔離される前に実行するため、同一コマンドで連結する
-      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir {{.OUT_DIR}} -Test && {{.OUT_DIR}}/redntfy_test.exe
+      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}" -Test && "{{.OUT_DIR}}/redntfy_test.exe"
 
   rebuild:
     desc: 実行中のバイナリを停止し、クリーンビルドして再起動する
@@ -69,12 +69,12 @@ tasks:
     desc: リリースビルド（デバッグ情報なし＋最適化）と zip 作成
     deps: [clean]
     cmds:
-      - mkdir -p {{.OUT_DIR}}
-      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir {{.OUT_DIR}} -Release
+      - mkdir -p "{{.OUT_DIR}}"
+      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}" -Release
       - task: copy-assets
       - >-
         pwsh -NonInteractive -Command '
         Compress-Archive
-        -Path {{.OUT_DIR}}\{{.APP_NAME}}.exe, {{.APP_NAME}}.toml, {{.OUT_DIR}}\sound.wav, {{.OUT_DIR}}\app.ico
+        -Path "{{.OUT_DIR}}\{{.APP_NAME}}.exe", {{.APP_NAME}}.toml, "{{.OUT_DIR}}\sound.wav", "{{.OUT_DIR}}\app.ico"
         -DestinationPath "{{.OUT_DIR}}\{{.APP_NAME}}-{{.VERSION}}-{{.ARCH}}.zip"
         -Force'
