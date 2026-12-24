@@ -1233,7 +1233,12 @@ static std::optional<std::string> readJsonFile(const std::wstring& path, const c
 {
     HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) return std::nullopt;
+    if (hFile == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND)
+            writeLog(std::string(logTag) + ": open failed (CreateFileW error " + std::to_string(err) + ")");
+        return std::nullopt;
+    }
 
     SetLastError(0);
     DWORD fileSize = GetFileSize(hFile, nullptr);
