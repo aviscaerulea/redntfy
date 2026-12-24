@@ -4258,7 +4258,7 @@ struct IssueItem {
     bool         hidden = false; // 非表示（グレー＋取消線描画の条件。行メニューでの遷移時にもその場で更新する）
     bool         closed = false; // クローズ済（打ち消し線の描画条件）
     PriorityHighlight priorityHighlight = PriorityHighlight::None;  // 行背景の強調段階（非表示・クローズ済み・検索一致・hot の行では描画側が無視する）
-    bool         searchHit = false;  // 検索欄の文字列を label に含む（行背景の検索色の条件。applySearchHits が更新する）
+    bool         searchHit = false;  // 検索欄の文字列を label の描かない範囲を除いた部分に含む（行背景の検索色の条件。applySearchHits が更新する）
 };
 static std::vector<IssueItem> g_issueItems;
 
@@ -6088,7 +6088,14 @@ static bool issueLabelMatches(const std::wstring& label, const std::wstring& que
 // 判定するのは一覧に出ている行だけだ。（list_limit などで一覧から外れたチケットは対象外）
 static void applySearchHits() {
     const std::wstring query = (g_searchActive && g_searchEdit) ? getControlText(g_searchEdit) : std::wstring{};
-    for (auto& it : g_issueItems) it.searchHit = issueLabelMatches(it.label, query);
+    for (auto& it : g_issueItems) {
+        // 描かない範囲は同じ長さの空白に置き換える。（削ると前後の文字がつながり、見えない並びに一致する）
+        std::wstring shown = it.label;
+        for (const auto& r : it.ranges) {
+            if (r.invisible) shown.replace(r.offset, r.len, r.len, L' ');
+        }
+        it.searchHit = issueLabelMatches(shown, query);
+    }
 }
 
 // 入力モードへ入る（登録欄・検索欄のクリック時と、Ctrl+F で検索を開くとき）
