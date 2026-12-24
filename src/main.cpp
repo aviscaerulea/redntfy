@@ -11,6 +11,7 @@
  * 追跡集合への新規流入と既知チケットの updated_on 進行・新クエリ流入を Toast 通知と音声で知らせる。
  * トレイメニュー「自分の操作による更新を通知しない」（既定 ON）が ON の間は、自分が起票したチケットの流入（author.id で判定）と、
  * 自分の操作による更新、前回ポーリング以降の自分の更新が原因の流入（一覧取得時点の updated_on を作った journal の user.id で判定）を通知しない。
+ * ただし自分の起票でも、前回ポーリング以降の更新者が他人と確定した流入は通知する。
  * 検知済み状態は「チケット id → updated_on ＋所属クエリ集合」を state.json（v2）に永続化して重複通知を防ぐ。
  * トレイアイコンのホバー・左クリック、またはショートカットキー（[app] toggle_hotkey）で、フォーカスを奪わない非アクティブの自前ポップアップに
  * 未処理チケットの一覧を表示し、行の右クリックで行メニュー（各形式のコピー、ピン留め・非表示・通常の
@@ -2187,19 +2188,25 @@ static bool fetchPriorities(const Config& cfg, std::vector<PriorityEntry>& out) 
 //
 // /projects/:id/versions.json は他プロジェクトからの共有バージョンも含めて返す。チケットに設定できるのは
 // open のものだけのため、open が無い（空配列を含む）＝設定不能と判定できる。status の無い要素は open とみなす。
-// 取得失敗時も true（従来どおり除外対象）をキャッシュする。失敗をキャッシュしないと、
-// 権限不足などで恒常的に失敗するプロジェクトのチケット件数分だけ毎ポーリングで
-// 同じ問合せを繰り返すため。次の再取得契機（「今すぐ更新」・間隔超過・再起動）で解消する。
+// 取得失敗時は true（除外対象）を返す。（判定できない間は通知しない側に倒す）
+// 403・404 と想定外の JSON 構造は確定的な失敗としてキャッシュし、次の再取得契機（「今すぐ更新」・
+// 間隔超過・再起動）まで問合せを繰り返さない。
+// 接続失敗・5xx などの一時的な失敗は failedThisPoll にだけ記録し、次回ポーリングで再試行する。
+// failedThisPoll は呼び出し側がポーリングごとに空で渡す。（同じ回にチケット件数分の再試行をしないため）
 static bool projectHasOpenVersion(const Config& cfg, int projectId,
-                                  std::unordered_map<int, bool>& cache) {
+                                  std::unordered_map<int, bool>& cache,
+                                  std::unordered_set<int>& failedThisPoll) {
     if (projectId <= 0) return true;
     auto it = cache.find(projectId);
     if (it != cache.end()) return it->second;
+    if (failedThisPoll.count(projectId) != 0) return true;
+    DWORD status = 0;
     auto obj = redmineGetJson(cfg,
         cfg.redmineUrl + L"/projects/" + std::to_wstring(projectId) + L"/versions.json",
-        "projectHasOpenVersion(project=" + std::to_string(projectId) + ")");
+        "projectHasOpenVersion(project=" + std::to_string(projectId) + ")", &status);
     if (!obj) {
-        cache[projectId] = true;
+        if (status == 403 || status == 404) cache[projectId] = true;
+        else failedThisPoll.insert(projectId);
         return true;
     }
     try {
@@ -8183,6 +8190,7 @@ static bool hasNewQueryEntry(const std::vector<int>& now, const std::vector<int>
 // 新規流入も検知しない。（設定追加直後の通知の嵐を防ぐ）
 // 自分が起票したチケットの流入は author.id で、自分の操作による更新と自分の更新が原因の
 // 流入は、一覧取得時点の updated_on を作った journal の更新者 id で除外する。（myUserId == 0 のときは除外せず通知側に倒す）
+// 自分の起票でも、前回ポーリング以降の更新者が他人と確定した流入は通知する。（他人が担当を自分へ戻した、再オープンしたなど）
 // この抑止は muteOwnChanges で一括 ON/OFF できる。OFF なら自分の起票・更新も通知する。
 // 担当者フィルタ ON なら、自分が担当でないチケットもあわせて除外する。
 // バージョンフィルタ ON なら、fixed_version 未指定かつ期日なしのチケットもあわせて除外する。（バージョン欄が無いチケットは除外しない）
@@ -8213,8 +8221,13 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
         if (!passesVersionFilter(is)) continue;
         auto it = prev.issues.find(is.id);
         if (it == prev.issues.end()) {
-            // 新規流入（自分の起票は通知しない。muteOwnChanges OFF なら通知に倒す）
-            if (muteOwnChanges && myUserId != 0 && is.authorId == myUserId) {
+            // 取得開始と同じ秒は「以降」に含める。polled_on と updated_on は共に秒精度で、
+            // 取得開始と同じ秒の更新は次回に同値で現れるため。（同じ秒に取得済みの
+            // チケットは prev.issues にあり、この分岐には来ない）
+            const bool recentUpdate   = !prev.polledOn.empty() && is.updatedOn >= prev.polledOn;
+            const bool updatedByOther = recentUpdate && is.updaterId != 0 && is.updaterId != myUserId;
+            // 新規流入（自分の起票は、他人の直近の更新による流入を除いて通知しない。muteOwnChanges OFF なら通知に倒す）
+            if (muteOwnChanges && myUserId != 0 && is.authorId == myUserId && !updatedByOther) {
                 ++muted;
                 continue;
             }
@@ -8237,10 +8250,6 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
             // それより古い更新の流入は時間経過（期日接近等）によるもので、最終更新者が
             // 自分でも通知する。（既知チケットのクエリ流入の扱いと揃える）
             // polled_on の無い旧形式 state.json では判定せず通知側に倒す。
-            // 取得開始と同じ秒は「以降」に含める。polled_on と updated_on は共に秒精度で、
-            // 取得開始と同じ秒の自分の更新は次回に同値で現れるため。（同じ秒に取得済みの
-            // チケットは prev.issues にあり、この分岐には来ない）
-            bool recentUpdate = !prev.polledOn.empty() && is.updatedOn >= prev.polledOn;
             if (muteOwnChanges && recentUpdate && myUserId != 0 && is.updaterId == myUserId) {
                 ++muted;
                 continue;
@@ -8739,6 +8748,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
             // hasVersionField：バージョン欄の有無（バージョンフィルタの誤除外防止）。
             //   バージョン設定済みなら欄は自明に在るため判定を省き、プロジェクト単位の
             //   キャッシュで 2 回目以降のポーリングは HTTP なしで済む
+            std::unordered_set<int> versionFetchFailed;
             for (auto& is : issues) {
                 if (g_shutdownRequested) break;
                 is.assignedToGroup = isGroupAssignee(session.groupIds, is.assignedToId);
@@ -8747,7 +8757,8 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 bool trackerHas = is.trackerId <= 0 || !session.versionedTrackers
                     || session.versionedTrackers->count(is.trackerId) != 0;
                 is.hasVersionField = trackerHas
-                    && projectHasOpenVersion(cfg, is.projectId, session.projectHasVersions);
+                    && projectHasOpenVersion(cfg, is.projectId, session.projectHasVersions,
+                                             versionFetchFailed);
             }
 
             // 前回状態はここで 1 回だけ読み、先行公開・最終更新者の解決・通知判定で共有する

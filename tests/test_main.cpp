@@ -775,6 +775,30 @@ static void testSelectNotifyTargets() {
         CHECK(r && r->size() == 1 && (*r)[0].updaterName == "更新者");
         CHECK(muted == 0);
     }
+    // 自分の起票の流入は、直近の更新者が他人なら通知する。更新者が不明・更新が前回より古いなら抑止する
+    {
+        auto prev = makePrevState();
+        auto is   = makeIssue(114);
+        is.authorId    = ME;
+        is.updaterId   = 9;
+        is.updaterName = "更新者";
+        std::vector<Issue> issues{is};
+        int muted = -1;
+        auto r = selectNotifyTargets(issues, prev, true, ME, {}, &muted);
+        CHECK(r && r->size() == 1 && (*r)[0].updaterName == "更新者");
+        CHECK(muted == 0);
+        is.updaterId = 0;
+        issues = {is};
+        r = selectNotifyTargets(issues, prev, true, ME, {}, &muted);
+        CHECK(r && r->empty());
+        CHECK(muted == 1);
+        is.updaterId = 9;
+        is.updatedOn = "2026-07-01T00:00:00Z";
+        issues = {is};
+        r = selectNotifyTargets(issues, prev, true, ME, {}, &muted);
+        CHECK(r && r->empty());
+        CHECK(muted == 1);
+    }
     // 前回追跡していないクエリだけに属する新規は黙って採用する（通知しない）
     {
         auto prev = makePrevState();
