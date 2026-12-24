@@ -6033,8 +6033,6 @@ static void exitListInputMode() {
 }
 
 // 後方定義の関数を一覧ウィンドウの WndProc から呼ぶための前方宣言
-static void markIssueRead(int issueId);
-static void handleTrayCommand(UINT id);
 static void showRowContextMenu(int issueId, POINT screenPt);
 static void handleListEsc(HWND trayWnd);
 
