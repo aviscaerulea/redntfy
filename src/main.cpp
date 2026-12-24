@@ -4684,8 +4684,8 @@ static int alignTowardCenter(int cursor, int size, int workLo, int workHi, int m
 // cursor 直下のトップレベルウィンドウがタスクバー（Shell_TrayWnd / Shell_SecondaryTrayWnd）でなければ、
 // アイコンはフライアウト内にあるとみなしてそのウィンドウ矩形を返す。
 // 新規表示時のカーソルはアイコン上にある前提のため、タスクバー以外ならフライアウトと判断できる。
-// ショートカットキーで開くときの基準点（trayListAnchor）は、タスクバーの位置を取れる限りタスクバー上の点のため、
-// フライアウトとは判定しない。
+// ショートカットキーで開くときは、全画面アプリがタスクバーを覆い、基準点（trayListAnchor）の直下が
+// そのウィンドウになり得るため、呼び出し側（showListPopup）が本判定を使わない。
 // フライアウトのクラス名は OS で異なる（Win11 と Win10）ため、タスクバー側のクラスで判定する。
 // cursor と戻り値はともに本プロセスの仮想化座標系で、GetCursorPos と突き合わせてよい
 static bool getOverflowFlyoutRect(const POINT& cursor, RECT& rcOut) {
@@ -6861,7 +6861,7 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
         if (anchor) cursor = *anchor;
         else GetCursorPos(&cursor);
         g_listAnchor = cursor;
-        g_listInOverflow = getOverflowFlyoutRect(cursor, g_listOverflowRect);
+        g_listInOverflow = !anchor && getOverflowFlyoutRect(cursor, g_listOverflowRect);
     }
     MONITORINFO mi = { sizeof(mi) };
     const bool haveMi =
