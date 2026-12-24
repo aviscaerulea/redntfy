@@ -2452,10 +2452,10 @@ static bool journalMatchesUpdate(const std::string& journalCreatedOn, const std:
     return diff <= JOURNAL_MATCH_TOLERANCE_SEC && diff >= -JOURNAL_MATCH_TOLERANCE_SEC;
 }
 
-// 最終更新者（直近 journal の更新者）
+// 最終更新者（一覧取得時点の updated_on を作った journal の更新者）
 // ok は journals の取得・解析に成功したか。（journals が空でも成功。通信失敗と区別する）
-// userId 0 は journals 空（journal の無い新規チケット等）、最終 journal が updated_on と
-// 一致しない（journal を伴わない更新）、または取得失敗を表す。
+// userId 0 は journals 空（journal の無い新規チケット等）、一覧取得時点の updated_on に対応する journal が
+// 無い（journal を伴わない更新）、または取得失敗を表す。
 struct LastUpdater {
     bool        ok     = false;
     int         userId = 0;
@@ -2494,14 +2494,16 @@ static bool journalChangesKeyAttr(const winrt::Windows::Data::Json::JsonObject& 
     return false;
 }
 
-// 指定チケットの最終 journal の更新者を取得する
+// 指定チケットの、一覧取得時点の updated_on（listUpdatedOn）を作った journal の更新者を取得する
 // journals は API キーの持ち主の「コメントの表示順」の設定によって降順でも返るため、昇順に並べ直してから使う。
 // 自分の操作の抑止判定（userId 比較）と Toast の更新者表示（userName）で 1 回の取得を共用する。
 // 取得失敗時は userId 0 のまま返し、呼び出し側の抑止判定は通知する側に倒れる。
-// 最終 journal の created_on が updated_on と一致しない（journalMatchesUpdate が false）場合も
+// 比較相手は詳細応答の updated_on でなく一覧側の値とする。（一覧の取得後に入った更新の投稿者を、
+// 一覧時点の updated_on と組にして state.json に残すと、同じ更新を 2 回通知するため）
+// listUpdatedOn 以前で最後の journal が listUpdatedOn と一致しない（journalMatchesUpdate が false）場合も
 // userId 0 で返す。自分の古い journal を根拠に他人の更新を自分の操作として抑止しないため。
 // 一覧の {commenter} 用の最後のコメント投稿者と、🆙 用の最後の主要変更（説明・担当者・ステータスの変更かコメント）も同じ取得で返す。
-static LastUpdater fetchLastUpdater(const Config& cfg, int id) {
+static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string& listUpdatedOn) {
     LastUpdater lu;
     auto obj = redmineGetJson(cfg, issueUrl(cfg, id) + L".json?include=journals",
                               "fetchLastUpdater(" + std::to_string(id) + ")");
@@ -2523,7 +2525,7 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id) {
             return a.GetNamedNumber(L"id", 0) < b.GetNamedNumber(L"id", 0);
         });
         // 末尾から遡り、一覧の {commenter} 用の最後のコメント投稿者と、🆙 用の最後の主要変更を探す
-        // （最終 journal の突き合わせ失敗でも確定させるため、早期 return より前に置く）
+        // （最終更新者の journal の突き合わせ失敗でも確定させるため、早期 return より前に置く）
         // コメントは主要変更に含まれるため、主要変更は最後のコメントと同じか、それより新しい journal になる。
         bool changeFound = false;
         for (size_t i = journals.size(); i-- > 0;) {
@@ -2542,15 +2544,25 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id) {
                 break;
             }
         }
-        const JsonObject& last = journals.back();
-        auto createdOn = winrt::to_string(last.GetNamedString(L"created_on", L""));
-        auto updatedOn = winrt::to_string(issue.GetNamedString(L"updated_on", L""));
-        if (!journalMatchesUpdate(createdOn, updatedOn)) {
+        // 一覧の取得後に入った更新は選ばない。（次回のポーリングで updated_on が進んだときに扱う）
+        // 日時を解釈できない journal は候補に含める。（journalMatchesUpdate と同じく既存の挙動に倒す）
+        const long long listEpoch = isoUtcToEpoch(listUpdatedOn);
+        const JsonObject* last = nullptr;
+        std::string createdOn;
+        for (size_t i = journals.size(); i-- > 0;) {
+            createdOn = winrt::to_string(journals[i].GetNamedString(L"created_on", L""));
+            const long long created = isoUtcToEpoch(createdOn);
+            if (created < 0 || listEpoch < 0 || created <= listEpoch + JOURNAL_MATCH_TOLERANCE_SEC) {
+                last = &journals[i];
+                break;
+            }
+        }
+        if (!last || !journalMatchesUpdate(createdOn, listUpdatedOn)) {
             writeLog("fetchLastUpdater(" + std::to_string(id)
-                + "): last journal does not match updated_on; updater unknown");
+                + "): no journal matches updated_on; updater unknown");
             return lu;
         }
-        auto user = last.GetNamedObject(L"user", nullptr);
+        auto user = last->GetNamedObject(L"user", nullptr);
         if (!user) return lu;
         lu.userId   = static_cast<int>(user.GetNamedNumber(L"id", 0));
         lu.userName = winrt::to_string(user.GetNamedString(L"name", L""));
@@ -2605,7 +2617,7 @@ static std::optional<UserNames> resolveUserNames(const Config& cfg, int userId,
 // 一覧・Toast 用に各チケットの最終更新者を確定する
 // updated_on が前回ポーリングから変わっていないチケットは state.json のキャッシュを使う。
 // 変わったチケットと新規のチケットだけ journals を取得する。（定常時の追加 HTTP は変化分のみ）
-// journal の無いチケットと、最終 journal が updated_on と一致しないチケット（journal を伴わない
+// journal の無いチケットと、一覧取得時点の updated_on に対応する journal が無いチケット（journal を伴わない
 // 更新）は起票者を表示名にし、updaterId は 0 のまま抑止しない。取得失敗（journals と、姓・名の
 // 一時的な失敗）は表示名を空のまま残して次回ポーリングで再解決する。通知抑止（deliverPollResults）もここで確定した updaterId を
 // 使うため、journals の取得は本関数だけで行う。
@@ -2629,7 +2641,7 @@ static void resolveUpdaters(const Config& cfg, std::vector<Issue>& issues,
             is.changerId        = it->second.changerId;
             continue;
         }
-        LastUpdater lu = fetchLastUpdater(cfg, is.id);
+        LastUpdater lu = fetchLastUpdater(cfg, is.id, is.updatedOn);
         is.updaterId   = lu.userId;
         is.updaterName = lu.userName;
         // 取得失敗は表示名を空のまま残し、次回ポーリングのキャッシュミスで再解決する。
