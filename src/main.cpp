@@ -7834,6 +7834,10 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         POINT pt;
         GetCursorPos(&pt);
         if (g_listWnd && IsWindowVisible(g_listWnd)) {
+            if (g_rowMenuOpen) {
+                g_listOutsideTicks = 0;  // 行メニュー表示中は離脱と数えない（g_rowMenuOpen を参照）
+                return 0;
+            }
             if (g_listInputMode) {
                 // 入力モード中は離脱で閉じない。（入力中にカーソルが外れても消さない。
                 // 離脱で閉じるのは、非アクティブ化で入力モードを抜けた後だけ）
@@ -7845,10 +7849,6 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 if (!fg || GetWindowThreadProcessId(fg, nullptr) != GetCurrentThreadId())
                     exitListInputMode();
                 g_listOutsideTicks = 0;
-                return 0;
-            }
-            if (g_rowMenuOpen) {
-                g_listOutsideTicks = 0;  // 行メニュー表示中は離脱と数えない（g_rowMenuOpen を参照）
                 return 0;
             }
             // 表示中：アイコンとポップアップの両方から離れた状態が連続したら閉じる。
