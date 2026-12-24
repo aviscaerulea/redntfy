@@ -5812,7 +5812,8 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // 自前ポップアップ（WS_EX_NOACTIVATE）で一覧を表示する。
 // 非モーダルのため、フォーカス復元・EndMenu・クローズ直後のクリック猶予といった
 // モーダルメニュー時代の補正処理は存在しない。
-// チケット行はマウスと、上下キー・Enter・Esc で操作する。（キーは表示中だけのホットキーで受ける。updateListNavHotkeys）
+// チケット行はマウスと、上下キー・Enter・Esc で操作する。（キーは、入力モードでない表示中はホットキーで受ける。
+// updateListNavHotkeys。入力モード中の受け口は listWndProc を参照）
 // 行の右クリックメニューだけは TrackPopupMenu を使い、表示中は離脱監視を止める。（showRowContextMenu）
 // 例外は末尾の登録欄（登録先の確定時のみ）で、登録欄のクリックでだけ
 // WS_EX_NOACTIVATE を外して一覧をアクティブ化し、キー入力を受ける。（入力モード）
@@ -5821,8 +5822,9 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // 開く：ホバー（OS の NIN_POPUPOPEN 通知から hover_delay_ms 後）または
 // アイコン左クリック（NIN_SELECT、即時）、またはショートカットキー（toggleListByHotkey。検索欄へ入力できる状態で開く）。
 // 閉じる：アイコンとポップアップ両方からの離脱（IDT_LIST_WATCH が監視。入力モード中は除く）・
-// アイコン左クリックのトグル・行クリックかホット行の Enter でチケットを開いたとき（Ctrl 押下中を除く）・
-// 検索モードでないときの Esc・表示中のショートカットキー・入力モード中の Alt+F4。（検索モード中の Esc は検索の解除）
+// アイコン左クリックのトグル・行クリックかホット行の Enter でチケットかクエリ画面（フッタ・0 件行）を開いたとき（Ctrl 押下中を除く）・
+// 検索モードでないときの Esc・表示中のショートカットキー・入力モード中の Alt+F4・
+// トレイの右クリックメニューの表示・無効モードへの遷移。（検索モード中の Esc は検索の解除）
 // 起点によらず同一ルール。
 // 唯一の例外として、ホバー自動表示から hover_click_guard_ms 以内のアイコン左クリックは
 // 無視する。（詳細は handleTrayLeftClick を参照）
@@ -6146,7 +6148,7 @@ static void openListRow(int layoutIndex, bool keepOpen) {
     if (layoutIndex < 0 || layoutIndex >= static_cast<int>(g_listLayout.size())) return;
     const auto& row = g_listLayout[static_cast<size_t>(layoutIndex)];
     if (row.kind == ListRowKind::Issue && row.index < g_issueItems.size()) {
-        // 参照はメッセージポンプ越しに持ち越さない。ShellExecuteW と markIssueRead は
+        // 参照はメッセージポンプ越しに持ち越さない。ShellExecuteW は
         // 内部でポンプを回し得るため、実行中に g_issueItems が差し替わると
         // 参照が dangling になる。id と URL を値でコピーしてから呼ぶ。
         const int          id  = g_issueItems[row.index].id;
@@ -6243,7 +6245,7 @@ static void paintListWindow(HWND hWnd) {
 
 // 一覧ポップアップのウィンドウプロシージャ
 // 通常は非アクティブ（WS_EX_NOACTIVATE + MA_NOACTIVATE）のためキー入力は届かない。
-// キー入力を受けるのは登録欄のクリック・Ctrl+F・ショートカットキーで入った入力モードの間だけで、
+// キー入力を受けるのは登録欄・検索欄のクリック、Ctrl+F、ショートカットキーで入った入力モードの間だけで、
 // 入力欄にフォーカスがあれば Tab・Enter・Esc をメッセージループの IsDialogMessageW が WM_COMMAND（IDOK・IDCANCEL）へ変換する。
 // 一覧自体にフォーカスがあるとき（ショートカットキーで開いた一覧の検索解除後など）は、WM_GETDLGCODE で全キーを受け、
 // 上下キー・Enter・Esc を WM_KEYDOWN で処理する。（入力モード外のホットキーと同じ働き）
@@ -6498,8 +6500,9 @@ static bool createSearchEdit(HWND parent) {
     SendMessageW(g_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_hMenuFont), FALSE);
     SendMessageW(g_searchEdit, EM_SETCUEBANNER, TRUE,
                  reinterpret_cast<LPARAM>(L"一覧に表示中の文字を検索（Ctrl+F・Esc で解除）"));
+    // 失敗しても検索はできるが、上下キーの移動と Enter で開く操作が効かない。（件名が入力済みなら Enter は登録になる）
     if (!SetWindowSubclass(g_searchEdit, searchEditSubclassProc, SEARCH_EDIT_SUBCLASS_ID, 0))
-        writeLog("list: SetWindowSubclass(search) failed");  // 検索欄での上下キー移動が効かないだけで検索はできる
+        writeLog("list: SetWindowSubclass(search) failed");
     return true;
 }
 
@@ -6848,7 +6851,7 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
             // 作業領域に収まらない行は打ち切る。（スクロールを持たないため、
             // 画面外へはみ出して操作不能な行を作らない。この打ち切りだけはバッジの計数と
             // 揃えられない。表示時のフォントとモニタに依存するためで、既定の list_limit 20 と
-            // 通常の作業領域なら起きない）
+            // 通常の作業領域なら、list_limit に数えないピン・非表示の行が多いときに限り起きる）
             if (y + static_cast<int>(sz.cy) + tailHeight > maxClientH) {
                 g_issueItems.pop_back();
                 break;
@@ -6904,7 +6907,7 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
     startListWatch(trayWnd, hWnd);
 }
 
-// 一覧ポップアップを閉じる（離脱・トグル・行クリック・Enter の共通経路）
+// 一覧ポップアップを閉じる（閉じる条件は「一覧ポップアップウィンドウ」節の冒頭コメントを参照）
 // カーソルがまだアイコン上にある閉じ操作では、ホバー再表示を抑止する
 // （g_hoverSuppressed。NIN_POPUPCLOSE で解除）。閉じた直後の微動で NIN_POPUPOPEN が
 // 再送されても開き直さないための備えだ。（再送条件は文書化されていない）
@@ -7724,7 +7727,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         if (g_listWnd && IsWindowVisible(g_listWnd)) {
             if (g_listInputMode) {
                 // 入力モード中は離脱で閉じない。（入力中にカーソルが外れても消さない。
-                // 閉じるのは Alt+F4・Esc（検索モードでないとき）・アイコンのトグル・非アクティブ化で入力モードを抜けた後の離脱）
+                // 離脱で閉じるのは、非アクティブ化で入力モードを抜けた後だけ）
                 // ただしフォアグラウンドが自スレッドの窓（一覧・登録欄・DTP のカレンダー）でなければ
                 // ここで入力モードを抜ける。カレンダーを開いたまま他アプリへ切り替わると、一覧自身には
                 // WM_ACTIVATE が届かず入力モードが残るため、タイマー側で検出する。
@@ -8261,7 +8264,7 @@ struct PollSession {
     std::vector<int> groupIds;         // グループ担当判定に使う集合（全グループ、権限不足時は所属グループ）
     bool groupIdsResolved = false;
 
-    // ユーザ id → 姓・名のセッション内キャッシュ（一覧の最終更新者表示。resolveUserNames が使う）
+    // ユーザ id → 姓・名のセッション内キャッシュ（最終更新者・起票者・最後のコメント投稿者の表示名。resolveUserNames が使う）
     std::unordered_map<int, UserNames> userNames;
 
     // バージョン欄が有効なトラッカー id 集合
@@ -8751,8 +8754,7 @@ int wmain() {
         WM_TASKBAR_CREATED = RegisterWindowMessageW(L"TaskbarCreated");
         g_hWnd = createTrayWindow();
         if (!g_hWnd) {
-            // 他の初期化失敗は warning で続行するが、ここだけは fail-fast とする。
-            // トレイウィンドウ無しの常駐は操作面も終了経路も持たず、仕様上意味がないため
+            // トレイウィンドウ無しの常駐は操作面も終了経路も持たず意味がないため、起動をやめる
             writeLog("fatal: tray window creation failed - exiting");
             return 1;
         }
