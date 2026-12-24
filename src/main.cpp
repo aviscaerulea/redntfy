@@ -8458,9 +8458,9 @@ static void resolvePollMetadata(const Config& cfg, PollSession& s, bool manualTr
     // 再取得する。トラッカー・バージョン定義の変更を再起動なしで反映するため。
     // versionedTrackers の中身は破棄しない。直後の再取得が失敗しても前回の集合で
     // 判定を継続するためで、成功時に上書きされる
-    if (s.versionedTrackersResolved
-        && (manualTriggered
-            || GetTickCount64() - s.versionMetaFetchTick
+    if (manualTriggered
+        || (s.versionedTrackersResolved
+            && GetTickCount64() - s.versionMetaFetchTick
                 >= static_cast<ULONGLONG>(cfg.versionMetaRefreshHours) * 3600000ULL)) {
         s.versionedTrackersResolved = false;
         s.projectHasVersions.clear();
