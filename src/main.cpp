@@ -3085,8 +3085,13 @@ static void loadWavAndNormalize(const std::wstring& exeDir, const Config& cfg) {
                     writeLog("loadWavAndNormalize: failed to read fmt chunk");
                     goto cleanup;
                 }
-                if (chunkSize > readSize)
-                    SetFilePointer(hFile, (LONG)(chunkSize - readSize), nullptr, FILE_CURRENT);
+                // LONG 範囲超過・シーク失敗は走査終了として扱う（不明チャンクの読み飛ばしと同じ）
+                if (chunkSize > readSize) {
+                    const DWORD skipSize = chunkSize - readSize;
+                    if (skipSize > (DWORD)LONG_MAX) break;
+                    if (SetFilePointer(hFile, (LONG)skipSize, nullptr, FILE_CURRENT) == INVALID_SET_FILE_POINTER)
+                        break;
+                }
                 // nBlockAlign は再生時の memcpy の長さに使うため nChannels×2（16bit）と一致を要求する。
                 // （不整合なファイルでは samples の末尾を越えて読む）
                 if (wavFmt.wFormatTag != WAVE_FORMAT_PCM || wavFmt.wBitsPerSample != 16
