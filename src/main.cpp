@@ -5953,7 +5953,8 @@ static constexpr int IDC_SEARCH_EDIT  = 106;
 static constexpr int SEARCH_EDIT_MIN_WIDTH = 240;
 static HWND g_searchEdit   = nullptr;  // 検索欄（初回の Ctrl+F で生成し、以降は使い回す。未生成なら nullptr）
 static bool g_searchActive = false;    // 検索欄を表示中＝検索モード（Ctrl+F のトグルで切り替え、Esc と一覧のクローズで false）
-// 検索の解除（Ctrl+F・Esc）でフォアグラウンドを返す先（検索を開いた Ctrl+F の時点の前面窓）
+// 検索の解除（Ctrl+F・Esc）でフォアグラウンドを返す先（検索を開いた時点の前面窓。検索欄などのクリックで
+// 入力を再開したときは、その時点の前面窓に更新する）
 // nullptr は開いた時点で入力モードだったことを示し、解除後も入力モードに留まる。
 static HWND g_searchReturnFg = nullptr;
 // ショートカットキー（toggleListByHotkey）で開いた一覧か（hideListPopup で false に戻す）
@@ -6365,7 +6366,12 @@ static LRESULT CALLBACK listWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         // 入力欄の行（登録欄・検索欄。子コントロール上を含む）のクリックでだけ入力モードへ入り、アクティブ化する。
         // （検索欄のクリックは、他アプリへの切り替えで入力モードを抜けた後に入力を再開する経路）
         // それ以外はアクティブ化しない（WS_EX_NOACTIVATE の補強。フォーカス非奪取の要）
-        if (!g_listInputMode && cursorOnInputRow(hWnd)) enterListInputMode(hWnd);
+        if (!g_listInputMode && cursorOnInputRow(hWnd)) {
+            // 検索の解除で返す先を今の前面窓に更新する。（前面化の後では一覧自身になるため先に控える。
+            // nullptr は「解除後も入力モードに留まる」の意味なので上書きしない）
+            if (g_searchActive && g_searchReturnFg) g_searchReturnFg = GetForegroundWindow();
+            enterListInputMode(hWnd);
+        }
         return g_listInputMode ? MA_ACTIVATE : MA_NOACTIVATE;
     }
     if (msg == WM_SETFOCUS) {
@@ -7041,7 +7047,7 @@ static void hideListPopup(HWND trayWnd) {
 
 // 一覧の検索を開始する（検索欄の非表示中の Ctrl+F）
 // 先頭に検索欄を出し、入力モードへ入って検索欄へフォーカスを渡す。
-// 入力モードでなかったときは、その時点の前面窓を解除時に返す先として控える。
+// 入力モードでなかったときは、その時点の前面窓を解除時に返す先として控える。（入力の再開時に listWndProc が更新する）
 // 入力モード（登録欄の入力中）から開いたときは控えず、解除後も入力モードに留める。
 static void openListSearch(HWND trayWnd) {
     if (!g_searchEdit && !createSearchEdit(g_listWnd)) return;
@@ -7056,7 +7062,7 @@ static void openListSearch(HWND trayWnd) {
 // 検索欄と着色を消して一覧は残す。入力モード中の扱いは次のとおり。
 // ・ショートカットキーで開いた一覧（g_listKeyboardOpened）は入力モードに留め、一覧自体へフォーカスを渡す。
 //   （カーソルが一覧から離れているため、前面窓へ返すと離脱監視が直ちに閉じる。一覧自体が上下キー・Enter・Esc を受ける）
-// ・それ以外で、Ctrl+F の時点の前面窓が他スレッドの窓なら、入力モードを抜けてそこへフォアグラウンドを返す。
+// ・それ以外で、控えた前面窓（g_searchReturnFg）が他スレッドの窓なら、入力モードを抜けてそこへフォアグラウンドを返す。
 //   （ホバー表示中の Ctrl+F で奪ったフォーカスを戻し、離脱監視に閉じる判断を任せる）
 // ・どちらでもなければ入力モードに留め、件名欄（無ければ一覧自体）へフォーカスを渡す。
 // 入力モードでないとき（他アプリへの切り替えで抜けた後）はフォーカスに触れない。（ユーザの切り替えを尊重する）
