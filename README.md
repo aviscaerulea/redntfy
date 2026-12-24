@@ -65,7 +65,7 @@ scoop install redntfy
 - 設定のレジストリキー `HKEY_CURRENT_USER\SOFTWARE\redntfy`
 - スタートメニューのショートカット `redntfy.lnk`
 
-Windows へのスタートアップ登録は、削除の前にトレイメニューで解除してください。
+Windows へのスタートアップ登録は、アンインストールの前にトレイメニューで解除してください。
 
 ## 使い方
 

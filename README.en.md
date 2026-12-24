@@ -65,7 +65,7 @@ Uninstalling leaves the following three behind. Delete them manually if you no l
 - The settings registry key `HKEY_CURRENT_USER\SOFTWARE\redntfy`
 - The Start menu shortcut `redntfy.lnk`
 
-If you registered the app to start with Windows, turn that off from the tray menu before deleting them.
+If you registered the app to start with Windows, turn that off from the tray menu before uninstalling.
 
 ## Usage
 
