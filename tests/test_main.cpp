@@ -799,6 +799,30 @@ static void testSelectNotifyTargets() {
         CHECK(r && r->empty());
         CHECK(muted == 1);
     }
+    // 最後の更新が自分でも、未返信の他人の主要変更があれば、その投稿者名で通知する。（既知・新規流入・自分の起票）
+    {
+        auto prev = makePrevState();
+        prev.issues[115] = {"2026-08-01T12:00:00Z", {1}, true};
+        auto known  = makeIssue(115);
+        auto inflow = makeIssue(116);
+        auto mine   = makeIssue(117);
+        mine.authorId = ME;
+        std::vector<Issue> issues{known, inflow, mine};
+        for (auto& is : issues) {
+            is.updaterId        = ME;
+            is.updaterName      = "自分";
+            is.otherChangerId   = 9;
+            is.otherChangerName = "他人";
+        }
+        int muted = -1;
+        auto r = selectNotifyTargets(issues, prev, true, ME, {}, &muted);
+        CHECK(r && r->size() == 3);
+        CHECK(muted == 0);
+        for (const auto& t : *r) CHECK(t.updaterName == "他人");
+        // 抑止 OFF なら、最終更新者（自分）の名前のまま通知する
+        r = selectNotifyTargets(issues, prev, false, ME, {}, &muted);
+        CHECK(r && r->size() == 3 && (*r)[0].updaterName == "自分");
+    }
     // 前回追跡していないクエリだけに属する新規は黙って採用する（通知しない）
     {
         auto prev = makePrevState();
@@ -1136,6 +1160,47 @@ static void testSelectUpdaterJournal() {
     CHECK(selectUpdaterJournal({listOn, after3}, "", after3) == Index(1));
 }
 
+// 他人による未返信の主要変更の選定
+static void testSelectOthersChange() {
+    using Index = std::optional<size_t>;
+    const int ME = 5, OTHER = 9;
+    const std::string listOn = "2026-08-01T10:05:00Z";
+    const long long since = isoUtcToEpoch("2026-08-01T10:00:00Z");
+    const JournalSummary note{"2026-08-01T10:01:00Z", OTHER, true, false};
+    const JournalSummary key{"2026-08-01T10:02:00Z", OTHER, false, true};
+    const JournalSummary minor{"2026-08-01T10:03:00Z", OTHER, false, false};
+    const JournalSummary myMinor{listOn, ME, false, false};
+    const JournalSummary myNote{listOn, ME, true, false};
+    // コメントと主要変更が対象で、最も新しいものを選ぶ。優先度・期日だけの変更は対象外
+    CHECK(selectOthersChange({note, myMinor}, since, listOn, ME) == Index(0));
+    CHECK(selectOthersChange({note, key, minor, myMinor}, since, listOn, ME) == Index(1));
+    CHECK(!selectOthersChange({minor, myMinor}, since, listOn, ME));
+    // 自分のコメントより前の変更は返信済みとみなす。自分のコメントより後の変更は選ぶ
+    CHECK(!selectOthersChange({note, key, myNote}, since, listOn, ME));
+    CHECK(selectOthersChange({{"2026-08-01T10:00:30Z", ME, true, false}, note, myMinor}, since, listOn, ME) == Index(1));
+    // 期間の境界：開始時刻ちょうどは含み、1 秒前は含まない。一覧の取得後の変更は含まない
+    CHECK(selectOthersChange({{"2026-08-01T10:00:00Z", OTHER, true, false}, myMinor}, since, listOn, ME) == Index(0));
+    CHECK(!selectOthersChange({{"2026-08-01T09:59:59Z", OTHER, true, false}, myMinor}, since, listOn, ME));
+    CHECK(!selectOthersChange({myMinor, {"2026-08-01T10:05:06Z", OTHER, true, false}}, since, listOn, ME));
+    // 自分の id が未取得・開始時刻が不明・投稿者が不明なら選ばない
+    CHECK(!selectOthersChange({note, myMinor}, since, listOn, 0));
+    CHECK(!selectOthersChange({note, myMinor}, -1, listOn, ME));
+    CHECK(!selectOthersChange({{"2026-08-01T10:01:00Z", 0, true, false}, myMinor}, since, listOn, ME));
+    CHECK(!selectOthersChange({}, since, listOn, ME));
+}
+
+// 他人の主要変更を探す期間の開始時刻
+static void testOthersChangeSince() {
+    auto prev = makePrevState();
+    prev.issues[1] = {"2026-08-01T12:00:00Z", {1}, true};
+    prev.issues[2] = {"", {1}, true};
+    CHECK(othersChangeSince(1, prev) == isoUtcToEpoch("2026-08-01T12:00:06Z"));
+    CHECK(othersChangeSince(2, prev) == -1);
+    CHECK(othersChangeSince(3, prev) == isoUtcToEpoch(prev.polledOn));
+    prev.polledOn.clear();
+    CHECK(othersChangeSince(3, prev) < 0);
+}
+
 // 指定時刻から指定時間以内か（一覧の ✨・🆙 マーカー）
 static void testIsWithinHours() {
     const long long now = isoUtcToEpoch("2026-08-02T10:00:00Z");
@@ -1459,6 +1524,8 @@ int main() {
     testReadSchedule();
     testJournalMatchesUpdate();
     testSelectUpdaterJournal();
+    testSelectOthersChange();
+    testOthersChangeSince();
     testIsWithinHours();
     testNewMarkOf();
     testPriorityHighlightOf();

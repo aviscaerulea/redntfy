@@ -12,6 +12,7 @@
  * トレイメニュー「自分の操作による更新を通知しない」（既定 ON）が ON の間は、自分が起票したチケットの流入（author.id で判定）と、
  * 自分の操作による更新、前回ポーリング以降の自分の更新が原因の流入（一覧取得時点の updated_on を作った journal の user.id で判定）を通知しない。
  * ただし自分の起票でも、前回ポーリング以降の更新者が他人と確定した流入は通知する。
+ * 最後の更新が自分でも、前回ポーリング以降に他人の主要変更（説明・担当者・ステータスの変更かコメント）があれば通知する。（その後に自分がコメントしていれば除く）
  * 検知済み状態は「チケット id → updated_on ＋所属クエリ集合」を state.json（v2）に永続化して重複通知を防ぐ。
  * トレイアイコンのホバー・左クリック、またはショートカットキー（[app] toggle_hotkey）で、フォーカスを奪わない非アクティブの自前ポップアップに
  * 未処理チケットの一覧を表示し、行の右クリックで行メニュー（各形式のコピー、ピン留め・非表示・通常の
@@ -458,6 +459,10 @@ struct Issue : IssueView {
     // 起票者で代替するのは IssueView の表示名だけ）
     int         updaterId = 0;     // 自分の操作による通知の抑止判定に使う（0 = 未確定）
     std::string updaterName;       // フルネーム（Toast の「更新：○○」表示用）
+    // 最終更新者が自分のとき、前回ポーリング以降に主要変更をした未返信の他人（selectOthersChange の結果。
+    // 0 と空 = なし）。自分の操作による抑止から外し、Toast に名前を出すために使う
+    int         otherChangerId = 0;
+    std::string otherChangerName;
     // 最後の主要変更（説明・担当者・ステータスの変更かコメントの journal。一覧の 🆙 用。resolveUpdaters が確定）
     std::string changeOn;          // その journal の created_on（UTC ISO 8601。主要変更なし・未取得は空）
     int         changerId = 0;     // その journal の投稿者 id（0 = 主要変更なし・未取得）
@@ -2509,6 +2514,51 @@ static std::optional<size_t> selectUpdaterJournal(const std::vector<std::string>
     return best;
 }
 
+// 通知判定に使う journal 1 件分の要約
+struct JournalSummary {
+    std::string createdOn;
+    int  userId         = 0;
+    bool hasNote        = false;  // 空白以外を含むコメントがあるか
+    bool changesKeyAttr = false;  // 説明・担当者・ステータスのいずれかを変えたか
+};
+
+// 他人の主要変更を探す期間の開始時刻（epoch 秒、この時刻を含む。判定できなければ -1）
+// 既知のチケットは、前回の updated_on に JOURNAL_MATCH_TOLERANCE_SEC を足した時刻の次の秒とする。
+// 前回の判定が updated_on と同じ更新とみなした journal を、今回もう一度通知しないため。
+// 新規流入のチケットは前回ポーリングの取得開始時刻とする。
+static long long othersChangeSince(int issueId, const PollState& prev) {
+    auto it = prev.issues.find(issueId);
+    if (it == prev.issues.end()) return isoUtcToEpoch(prev.polledOn);
+    const long long last = isoUtcToEpoch(it->second.updatedOn);
+    return last < 0 ? -1 : last + JOURNAL_MATCH_TOLERANCE_SEC + 1;
+}
+
+// 前回ポーリング以降にあった、未返信の他人の主要変更（コメントか説明・担当者・ステータスの変更）で最も新しいものを選ぶ
+// journals は created_on の昇順で、戻り値はその添字。（なければ nullopt）
+// 自分のコメントより前の変更は、読んで返信したとみなして選ばない。
+// 一覧の取得後（listUpdatedOn に許容幅を足した時刻より後）の変更は、次回のポーリングで扱うため選ばない。
+// 投稿者不明（0）の journal と、日時を解釈できない journal も選ばない。
+static std::optional<size_t> selectOthersChange(const std::vector<JournalSummary>& journals,
+                                                long long sinceEpoch, const std::string& listUpdatedOn,
+                                                int myUserId)
+{
+    const long long listEpoch = isoUtcToEpoch(listUpdatedOn);
+    if (myUserId == 0 || sinceEpoch < 0 || listEpoch < 0) return std::nullopt;
+    for (size_t i = journals.size(); i-- > 0;) {
+        const JournalSummary& j = journals[i];
+        const long long created = isoUtcToEpoch(j.createdOn);
+        if (created < 0) continue;
+        if (created < sinceEpoch) break;
+        if (j.userId == myUserId) {
+            if (j.hasNote) break;
+            continue;
+        }
+        if (created > listEpoch + JOURNAL_MATCH_TOLERANCE_SEC) continue;
+        if (j.userId != 0 && (j.hasNote || j.changesKeyAttr)) return i;
+    }
+    return std::nullopt;
+}
+
 // 最終更新者（一覧取得時点の updated_on を作った journal の更新者）
 // ok は journals の取得・解析に成功したか。（journals が空でも成功。通信失敗と区別する）
 // userId 0 は journals 空（journal の無い新規チケット等）、一覧取得時点の updated_on に対応する journal が
@@ -2524,6 +2574,9 @@ struct LastUpdater {
     // 最後の主要変更の journal（一覧の 🆙 用。updated_on との突き合わせはしない。0・空 = 主要変更なし）
     int         changerId = 0;
     std::string changeOn;
+    // userId が自分のとき、前回ポーリング以降に主要変更をした未返信の他人（0 = なし）
+    int         otherChangerId = 0;
+    std::string otherChangerName;
 };
 
 // journal が空白以外を含むコメント（notes）を持つか
@@ -2561,7 +2614,9 @@ static bool journalChangesKeyAttr(const winrt::Windows::Data::Json::JsonObject& 
 // 選んだ journal（selectUpdaterJournal）が listUpdatedOn と一致しない（journalMatchesUpdate が false）場合も
 // userId 0 で返す。自分の古い journal を根拠に他人の更新を自分の操作として抑止しないため。
 // 一覧の {commenter} 用の最後のコメント投稿者と、🆙 用の最後の主要変更（説明・担当者・ステータスの変更かコメント）も同じ取得で返す。
-static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string& listUpdatedOn) {
+// 更新者が自分（myUserId）なら、sinceEpoch 以降に主要変更をした未返信の他人（selectOthersChange）も返す。
+static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string& listUpdatedOn,
+                                    long long sinceEpoch, int myUserId) {
     LastUpdater lu;
     auto obj = redmineGetJson(cfg, issueUrl(cfg, id) + L".json?include=journals",
                               "fetchLastUpdater(" + std::to_string(id) + ")");
@@ -2616,6 +2671,18 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string
         if (!user) return lu;
         lu.userId   = static_cast<int>(user.GetNamedNumber(L"id", 0));
         lu.userName = winrt::to_string(user.GetNamedString(L"name", L""));
+        if (myUserId == 0 || lu.userId != myUserId) return lu;
+        std::vector<JournalSummary> summaries;
+        for (size_t i = 0; i < journals.size(); ++i) {
+            auto ju = journals[i].GetNamedObject(L"user", nullptr);
+            summaries.push_back({createdOns[i], ju ? static_cast<int>(ju.GetNamedNumber(L"id", 0)) : 0,
+                                 journalHasNote(journals[i]), journalChangesKeyAttr(journals[i])});
+        }
+        if (const auto other = selectOthersChange(summaries, sinceEpoch, listUpdatedOn, myUserId)) {
+            lu.otherChangerId   = summaries[*other].userId;
+            lu.otherChangerName = winrt::to_string(
+                journals[*other].GetNamedObject(L"user").GetNamedString(L"name", L""));
+        }
         return lu;
     }
     catch (...) {
@@ -2697,9 +2764,12 @@ static void resolveUpdaters(const Config& cfg, std::vector<Issue>& issues,
     for (auto& is : issues) {
         if (g_shutdownRequested) return;
         if (applyCachedUpdater(is, prev)) continue;
-        LastUpdater lu = fetchLastUpdater(cfg, is.id, is.updatedOn);
+        LastUpdater lu = fetchLastUpdater(cfg, is.id, is.updatedOn,
+                                          othersChangeSince(is.id, prev), g_myUserId.load());
         is.updaterId   = lu.userId;
         is.updaterName = lu.userName;
+        is.otherChangerId   = lu.otherChangerId;
+        is.otherChangerName = lu.otherChangerName;
         // 取得失敗は表示名を空のまま残し、次回ポーリングのキャッシュミスで再解決する。
         // （誤った名前を state.json に保存しない。抑止判定は userId 0 で通知側に倒れる）
         if (!lu.ok) continue;
@@ -5837,6 +5907,7 @@ static void submitRegistration() {
 // 成功時は g_reflectPoll で即時ポーリングし、一覧の組み直しを更新の応答とする。（成功 Toast は出さない）
 // 終了できなくてもコメントが記録された場合は、同じく即時ポーリングで一覧へ反映する。
 // 自分の操作による更新は g_muteOwnChanges（既定 ON）が通知を抑止するため、更新で Toast は鳴らない。
+// （前回ポーリング以降に未返信の他人の主要変更があったチケットだけは、その変更を知らせる Toast が鳴る）
 
 // チケット更新 API（PUT /issues/{id}.json）の要求本文
 // key は issue の属性名、jsonValue は JSON の値表現そのもの。（数値 "3"、文字列 "\"2026-10-12\""、"null"）
@@ -8191,6 +8262,8 @@ static bool hasNewQueryEntry(const std::vector<int>& now, const std::vector<int>
 // 自分が起票したチケットの流入は author.id で、自分の操作による更新と自分の更新が原因の
 // 流入は、一覧取得時点の updated_on を作った journal の更新者 id で除外する。（myUserId == 0 のときは除外せず通知側に倒す）
 // 自分の起票でも、前回ポーリング以降の更新者が他人と確定した流入は通知する。（他人が担当を自分へ戻した、再オープンしたなど）
+// 最後の更新が自分でも、前回ポーリング以降に未返信の他人の主要変更（otherChangerId）があれば抑止せず、
+// その投稿者を更新者として通知する。（自分の更新が他人の更新を隠して、通知が失われるのを防ぐ）
 // この抑止は muteOwnChanges で一括 ON/OFF できる。OFF なら自分の起票・更新も通知する。
 // 担当者フィルタ ON なら、自分が担当でないチケットもあわせて除外する。
 // バージョンフィルタ ON なら、fixed_version 未指定かつ期日なしのチケットもあわせて除外する。（バージョン欄が無いチケットは除外しない）
@@ -8219,13 +8292,17 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
         if (!passesAssigneeFilter(is)) continue;
         // バージョン未指定は「将来の課題」なので通知しない（期日あり・バージョン欄なしは通す）
         if (!passesVersionFilter(is)) continue;
+        const bool ownUpdate       = myUserId != 0 && is.updaterId == myUserId;
+        const bool othersBeforeOwn = ownUpdate && is.otherChangerId != 0;
+        const std::string& updaterName =
+            muteOwnChanges && othersBeforeOwn ? is.otherChangerName : is.updaterName;
         auto it = prev.issues.find(is.id);
         if (it == prev.issues.end()) {
             // 取得開始と同じ秒は「以降」に含める。polled_on と updated_on は共に秒精度で、
             // 取得開始と同じ秒の更新は次回に同値で現れるため。（同じ秒に取得済みの
             // チケットは prev.issues にあり、この分岐には来ない）
             const bool recentUpdate   = !prev.polledOn.empty() && is.updatedOn >= prev.polledOn;
-            const bool updatedByOther = recentUpdate && is.updaterId != 0 && is.updaterId != myUserId;
+            const bool updatedByOther = recentUpdate && is.updaterId != 0 && (!ownUpdate || othersBeforeOwn);
             // 新規流入（自分の起票は、他人の直近の更新による流入を除いて通知しない。muteOwnChanges OFF なら通知に倒す）
             if (muteOwnChanges && myUserId != 0 && is.authorId == myUserId && !updatedByOther) {
                 ++muted;
@@ -8250,14 +8327,14 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
             // それより古い更新の流入は時間経過（期日接近等）によるもので、最終更新者が
             // 自分でも通知する。（既知チケットのクエリ流入の扱いと揃える）
             // polled_on の無い旧形式 state.json では判定せず通知側に倒す。
-            if (muteOwnChanges && recentUpdate && myUserId != 0 && is.updaterId == myUserId) {
+            if (muteOwnChanges && recentUpdate && ownUpdate && !othersBeforeOwn) {
                 ++muted;
                 continue;
             }
             // 表示名も同じ基準で選ぶ。直近の更新が原因の流入はその更新者、時間経過の流入は
             // 起票者を出す。（古い最終更新者を「新規：○○」と出すと起票者と誤読される）
             targets.push_back({&is, NotifyKind::New,
-                recentUpdate && !is.updaterName.empty() ? is.updaterName : is.authorName});
+                recentUpdate && !updaterName.empty() ? updaterName : is.authorName});
             continue;
         }
         const StateEntry& pv = it->second;
@@ -8270,12 +8347,12 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
         // 最終更新者は resolveUpdaters が確定済み。
         // updated_on が進んでいない純粋な流入では判定しない：時間経過による流入が典型で
         // 「自分の操作」ではないため。（クエリ流入の Toast は更新者名も出さない）
-        if (muteOwnChanges && updated && myUserId != 0 && is.updaterId == myUserId) {
+        if (muteOwnChanges && updated && ownUpdate && !othersBeforeOwn) {
             ++muted;
             continue;
         }
         targets.push_back({&is, updated ? NotifyKind::Updated : NotifyKind::QueryEntered,
-                           updated ? is.updaterName : std::string()});
+                           updated ? updaterName : std::string()});
     }
     if (mutedOwn) *mutedOwn = muted;
     return targets;
