@@ -5401,7 +5401,8 @@ static void drawIssueRow(HDC hdc, const RECT& rcItem, const IssueItem& item, boo
     }
     textRect.left += markSz.cx;
     // ラベルは色範囲ごとにフォントと色を切り替えて描く。（ピンマーカー列の幅は通常フォント基準）
-    // 走査を measureIssueRow と共有するため、描画幅が行幅を超えない
+    // 走査を measureIssueRow と共有するため、描画幅は計測した行幅を超えない。
+    // （一覧の幅は作業領域までに抑えるため、行幅がそれを超える行の末尾は窓の端で切れる。showListPopup）
     HFONT baseFont = nullptr, emphFont = nullptr;
     issueLabelFonts(issueRowBold(item), baseFont, emphFont);
     int labelWidth = walkIssueLabel(hdc, item, &textRect, textColor,
@@ -6866,11 +6867,15 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
     MONITORINFO mi = { sizeof(mi) };
     const bool haveMi =
         GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi) != FALSE;
-    // WS_BORDER の枠を差し引いたクライアント高の上限（取得失敗時は打ち切りなし）
+    // WS_BORDER の枠を差し引いたクライアント領域の高さと幅の上限（取得失敗時は制限なし）
+    // 高さは収まらない行を打ち切り、幅は超えた行末が窓の端で切れる。
     RECT frame = { 0, 0, 0, 0 };
     AdjustWindowRectEx(&frame, LIST_WND_STYLE, FALSE, LIST_WND_EXSTYLE);
     const int maxClientH = haveMi
         ? static_cast<int>(mi.rcWork.bottom - mi.rcWork.top) - (frame.bottom - frame.top)
+        : INT_MAX;
+    const int maxClientW = haveMi
+        ? static_cast<int>(mi.rcWork.right - mi.rcWork.left) - (frame.right - frame.left)
         : INT_MAX;
 
     // 行レイアウトの構築と全体サイズの計測
@@ -6934,7 +6939,7 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
                 g_issueItems.pop_back();
                 break;
             }
-            width = (std::max)(width, static_cast<int>(sz.cx));
+            width = (std::max)(width, (std::min)(static_cast<int>(sz.cx), maxClientW));
             pushRow(ListRowKind::Issue, static_cast<int>(sz.cy), idx);
             ++idx;
         }
