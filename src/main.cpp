@@ -344,6 +344,7 @@ static std::atomic<bool> g_forcePoll{false};
 
 // スリープ復帰起点のポーリングを示すフラグ（g_forcePoll と同時に立て、取得時に消費する）
 // 復帰直後は回線の再確立前で取得が失敗しやすいため、この取得の失敗は接続エラー Toast を出さない。
+// 取得中に復帰して立った場合は、進行中の取得と復帰後の最初の取得の両方で失敗を抑止する。
 // （60 秒後の自動リトライで失敗が続けば通常どおり出す。「今すぐ更新」が重なった場合は Toast を優先する）
 static std::atomic<bool> g_resumePoll{false};
 
@@ -8621,7 +8622,8 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 // 手動更新の失敗はクールダウンを無視して必ず知らせる。無音のままだと
                 // 操作が届いたのか失敗したのか区別できず、応答 Toast の目的を果たせない。
                 // スリープ復帰起点の失敗は回線の再確立前が大半のため知らせない。（g_resumePoll のコメントを参照）
-                if (resumeTriggered && !manualTriggered)
+                // 取得中に立った印は読むだけにして残し、復帰を受けた次の取得でも使う。
+                if ((resumeTriggered || g_resumePoll.load()) && !manualTriggered)
                     writeLog("connection error toast suppressed (resume)");
                 else
                     showErrorToast(L"接続エラー", L"Redmine API に接続できません", manualTriggered);

@@ -61,6 +61,7 @@ src/main.cpp の該当関数のコメントにある。
 
 - 設定不備（401/404）以外の接続エラーは 60 秒リトライ＋30 分クールダウンの Toast  
   例外として、スリープ復帰（`PBT_APMRESUMEAUTOMATIC`）を起点とする最初の取得が失敗したときだけは Toast を出さない（`g_resumePoll`）。回線の再確立前に失敗しやすいためで、60 秒後のリトライ以降の失敗は通常どおり出す。
+  取得中に復帰した場合は、その取得の失敗でも出さない。（復帰の通知が取得の開始より後に届くことがあるため）
   「今すぐ更新」が同じ取得を要求していたときは、失敗しても従来どおり Toast を出す。
 
 - スレッド構成：メイン（メッセージループ・トレイ UI）／`pollThreadFunc`（HTTP・Toast・音・状態保存）／`soundThread`（WASAPI 再生）／`checkForUpdates`（起動時 1 回）／`registerIssueThreadFunc`・`issueUpdateThreadFunc`（送信 1 回ごとに起動）  
