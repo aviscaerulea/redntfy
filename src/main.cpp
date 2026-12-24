@@ -8184,10 +8184,16 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
     return targets;
 }
 
-// 選定済みの通知対象をユーザへ届ける（Toast・通知音・未読記録・内訳ログ）
-// targets は 1 件以上を前提とする。Toast の失敗（showToast がログに残す）でも通知音・未読記録は続行する。
+// 選定済みの通知対象をユーザへ届ける（未読記録・Toast・通知音・内訳ログ）
+// targets は 1 件以上を前提とする。Toast の失敗（showToast がログに残す）でも通知音は続行する。
 // （音と未読バッジだけでも更新の発生は伝わるため）
 static void emitNotifications(const Config& cfg, const std::vector<NotifyTarget>& targets) {
+    {
+        // 未読 id を記録する。（一覧の太字・未読件数。行クリックかホット行の Enter で開いた分だけ取り除く）
+        // Toast より先に記録する。（通知の処理中に一覧から開いたチケットを、後から未読に戻さないため）
+        std::lock_guard<std::mutex> lk(g_mtx);
+        for (const auto& t : targets) g_unreadIds.insert(t.issue->id);
+    }
     if (targets.size() == 1) {
         // 1 件：チケット番号＋件名を出し、クリックでそのチケットを開く。
         // 種別に更新者名を添える。（例「更新：山田太郎」。名前が取れない場合は種別のみ）
@@ -8207,11 +8213,6 @@ static void emitNotifications(const Config& cfg, const std::vector<NotifyTarget>
     // 通知音（ミーティング中ミュートの判定は発火時点の状態で行う）
     if (g_soundEnabled.load() && !(g_muteInMeeting.load() && isMeetingActive()))
         launchSound(cfg);
-    {
-        // 未読 id を記録する。（一覧の太字・未読件数。行クリックかホット行の Enter で開いた分だけ取り除く）
-        std::lock_guard<std::mutex> lk(g_mtx);
-        for (const auto& t : targets) g_unreadIds.insert(t.issue->id);
-    }
     int nNew = 0, nUpd = 0, nEnt = 0;
     for (const auto& t : targets) {
         if (t.kind == NotifyKind::New)          ++nNew;
