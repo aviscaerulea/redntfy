@@ -443,7 +443,7 @@ struct Issue : IssueView {
     int  trackerId = 0;            // トラッカー id（バージョン欄の有無判定用。0 = 不明）
     int  projectId = 0;            // プロジェクト id（バージョン欄の有無判定用。0 = 不明）
     // バージョン欄がこのチケットに設けられているか（取得後にポーリングスレッドが付与）
-    // トラッカーで欄が無効、またはプロジェクトにバージョン未定義なら false。
+    // トラッカーで欄が無効、またはプロジェクトに open のバージョンがなければ false。
     // false のチケットは「バージョン未指定の除外」の対象にしない。（設定しようがないため）
     // 不明・判定不能時は true = 従来どおり除外対象。
     bool hasVersionField = true;
@@ -633,7 +633,7 @@ static bool passesAssigneeFilter(const Issue& is) {
 // バージョン未指定でも以下は通す：
 // - 期日あり（時限のある未来課題）
 // - バージョン欄がそもそも無いチケット（トラッカーで欄が無効、またはプロジェクトに
-//   バージョン未定義。設定しようがないものは「将来の課題」と見なせない）
+//   open のバージョンがない。設定しようがないものは「将来の課題」と見なせない）
 // 「将来の課題として起票しておいた」チケットを日常の一覧から外すのが本フィルタの意図。
 static bool passesVersionFilter(const Issue& is) {
     if (!g_excludeNoVersion.load()) return true;
@@ -2171,32 +2171,39 @@ static bool fetchPriorities(const Config& cfg, std::vector<PriorityEntry>& out) 
     }
 }
 
-// プロジェクトにバージョンが 1 件でも定義されているかを判定する（セッション内キャッシュ付き）
+// プロジェクトに open のバージョンが 1 件でもあるかを判定する（セッション内キャッシュ付き）
 //
-// /projects/:id/versions.json は他プロジェクトからの共有バージョンも含めて返すため、
-// 空配列 = バージョン欄が画面に出ない（設定不能）と判定できる。
+// /projects/:id/versions.json は他プロジェクトからの共有バージョンも含めて返す。チケットに設定できるのは
+// open のものだけのため、open が無い（空配列を含む）＝設定不能と判定できる。status の無い要素は open とみなす。
 // 取得失敗時も true（従来どおり除外対象）をキャッシュする。失敗をキャッシュしないと、
 // 権限不足などで恒常的に失敗するプロジェクトのチケット件数分だけ毎ポーリングで
 // 同じ問合せを繰り返すため。次の再取得契機（「今すぐ更新」・間隔超過・再起動）で解消する。
-static bool projectHasAnyVersion(const Config& cfg, int projectId,
-                                 std::unordered_map<int, bool>& cache) {
+static bool projectHasOpenVersion(const Config& cfg, int projectId,
+                                  std::unordered_map<int, bool>& cache) {
     if (projectId <= 0) return true;
     auto it = cache.find(projectId);
     if (it != cache.end()) return it->second;
     auto obj = redmineGetJson(cfg,
         cfg.redmineUrl + L"/projects/" + std::to_wstring(projectId) + L"/versions.json",
-        "projectHasAnyVersion(project=" + std::to_string(projectId) + ")");
+        "projectHasOpenVersion(project=" + std::to_string(projectId) + ")");
     if (!obj) {
         cache[projectId] = true;
         return true;
     }
     try {
-        bool has = obj.HasKey(L"versions") && obj.GetNamedArray(L"versions").Size() > 0;
+        bool has = false;
+        if (obj.HasKey(L"versions")) {
+            for (auto v : obj.GetNamedArray(L"versions")) {
+                if (v.GetObject().GetNamedString(L"status", L"open") != L"open") continue;
+                has = true;
+                break;
+            }
+        }
         cache[projectId] = has;
         return has;
     }
     catch (...) {
-        writeLog("projectHasAnyVersion: unexpected JSON structure, project="
+        writeLog("projectHasOpenVersion: unexpected JSON structure, project="
             + std::to_string(projectId));
         cache[projectId] = true;
         return true;
@@ -8344,7 +8351,7 @@ struct PollSession {
     // セッション中 1 回だけ取得し、再取得はしない。失敗分は次回ポーリングで再試行する
     bool prioritiesResolved = false;
 
-    // プロジェクト id → バージョン定義有無のセッション内キャッシュ（projectHasAnyVersion が使う）
+    // プロジェクト id → open のバージョンの有無のセッション内キャッシュ（projectHasOpenVersion が使う）
     std::unordered_map<int, bool> projectHasVersions;
 
     // バージョン欄判定情報を最後に取得した時刻（GetTickCount64。0 = 未取得）
@@ -8631,7 +8638,7 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 bool trackerHas = is.trackerId <= 0 || !session.versionedTrackers
                     || session.versionedTrackers->count(is.trackerId) != 0;
                 is.hasVersionField = trackerHas
-                    && projectHasAnyVersion(cfg, is.projectId, session.projectHasVersions);
+                    && projectHasOpenVersion(cfg, is.projectId, session.projectHasVersions);
             }
 
             // 一覧は最終更新者の解決を待たずに先行公開する。初回起動や移行直後は
