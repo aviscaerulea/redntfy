@@ -6071,13 +6071,20 @@ static bool issueLabelMatches(const std::wstring& label, const std::wstring& que
     while (pos != std::wstring::npos) {
         const size_t end = query.find_first_of(SEPARATORS, pos);
         const size_t len = (end == std::wstring::npos ? query.size() : end) - pos;
-        if (FindNLSStringEx(LOCALE_NAME_INVARIANT,
-                            FIND_FROMSTART | NORM_IGNORECASE | NORM_IGNOREWIDTH | NORM_IGNOREKANATYPE,
-                            label.c_str(), static_cast<int>(label.size()),
-                            query.c_str() + pos, static_cast<int>(len),
-                            nullptr, nullptr, nullptr, 0) < 0) {
-            return false;
-        }
+        constexpr DWORD FLAGS = NORM_IGNORECASE | NORM_IGNOREWIDTH | NORM_IGNOREKANATYPE;
+        const std::wstring term = query.substr(pos, len);
+        // 照合で重みを持たない文字だけの語（異体字セレクタや一部の絵文字）は、FindNLSStringEx がどの文字列にも
+        // 一致とするため、文字そのものの一致で調べる。（空文字列と等しいと判定されることで見分ける）
+        const bool weightless = CompareStringEx(LOCALE_NAME_INVARIANT, FLAGS,
+                                                term.c_str(), static_cast<int>(term.size()),
+                                                L"", -1, nullptr, nullptr, 0) == CSTR_EQUAL;
+        const bool found = weightless
+            ? label.find(term) != std::wstring::npos
+            : FindNLSStringEx(LOCALE_NAME_INVARIANT, FIND_FROMSTART | FLAGS,
+                              label.c_str(), static_cast<int>(label.size()),
+                              term.c_str(), static_cast<int>(term.size()),
+                              nullptr, nullptr, nullptr, 0) >= 0;
+        if (!found) return false;
         anyTerm = true;
         pos = (end == std::wstring::npos) ? end : query.find_first_not_of(SEPARATORS, end);
     }

@@ -1293,6 +1293,11 @@ static void testIssueLabelMatches() {
     CHECK(!issueLabelMatches(L"", L"a"));              // 空のラベル
     CHECK(!issueLabelMatches(L"#1234 abc", L"-"));     // 記号だけの検索語も、ラベルに無ければ一致しない
     CHECK(!issueLabelMatches(L"#1234 abc", L"'"));
+    // 照合で重みを持たない文字だけの検索語は、その文字を含む行だけに一致する
+    CHECK(!issueLabelMatches(L"#1234 abc", L"\uFE0F"));
+    CHECK(!issueLabelMatches(L"#1234 abc", L"➕"));
+    CHECK(issueLabelMatches(L"#1234 ➕ abc", L"➕"));
+    CHECK(issueLabelMatches(label, L"設定\uFE0F"));  // 重みのある語に付いた分は従来どおり無視する
 }
 
 // ==================== parseHotkey ====================
