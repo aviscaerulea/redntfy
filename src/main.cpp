@@ -2495,7 +2495,7 @@ static bool journalChangesKeyAttr(const winrt::Windows::Data::Json::JsonObject& 
 }
 
 // 指定チケットの最終 journal の更新者を取得する
-// journals は作成順（昇順）で返るため末尾要素が最新の更新。
+// journals は API キーの持ち主の「コメントの表示順」の設定によって降順でも返るため、昇順に並べ直してから使う。
 // 自分の操作の抑止判定（userId 比較）と Toast の更新者表示（userName）で 1 回の取得を共用する。
 // 取得失敗時は userId 0 のまま返し、呼び出し側の抑止判定は通知する側に倒れる。
 // 最終 journal の created_on が updated_on と一致しない（journalMatchesUpdate が false）場合も
@@ -2509,15 +2509,25 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id) {
     try {
         auto issue = obj.GetNamedObject(L"issue", nullptr);
         if (!issue || !issue.HasKey(L"journals")) return lu;
-        auto journals = issue.GetNamedArray(L"journals");
+        using winrt::Windows::Data::Json::JsonObject;
+        auto arr = issue.GetNamedArray(L"journals");
         lu.ok = true;  // journals を取得できた（空でも成功。呼び出し側が失敗時の再解決を判断する）
-        if (journals.Size() == 0) return lu;
+        if (arr.Size() == 0) return lu;
+        // 返る順序が設定で変わるため、作成順（昇順）に並べ直す。created_on は UTC ISO 8601 で辞書順比較できる
+        std::vector<JsonObject> journals;
+        for (uint32_t i = 0; i < arr.Size(); ++i) journals.push_back(arr.GetObjectAt(i));
+        std::sort(journals.begin(), journals.end(), [](const JsonObject& a, const JsonObject& b) {
+            const auto ca = a.GetNamedString(L"created_on", L"");
+            const auto cb = b.GetNamedString(L"created_on", L"");
+            if (ca != cb) return ca < cb;
+            return a.GetNamedNumber(L"id", 0) < b.GetNamedNumber(L"id", 0);
+        });
         // 末尾から遡り、一覧の {commenter} 用の最後のコメント投稿者と、🆙 用の最後の主要変更を探す
         // （最終 journal の突き合わせ失敗でも確定させるため、早期 return より前に置く）
         // コメントは主要変更に含まれるため、主要変更は最後のコメントと同じか、それより新しい journal になる。
         bool changeFound = false;
-        for (uint32_t i = journals.Size(); i-- > 0;) {
-            auto j = journals.GetObjectAt(i);
+        for (size_t i = journals.size(); i-- > 0;) {
+            const JsonObject& j = journals[i];
             const bool hasNote = journalHasNote(j);
             if (!hasNote && !journalChangesKeyAttr(j)) continue;
             auto ju = j.GetNamedObject(L"user", nullptr);
@@ -2532,7 +2542,7 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id) {
                 break;
             }
         }
-        auto last = journals.GetObjectAt(journals.Size() - 1);
+        const JsonObject& last = journals.back();
         auto createdOn = winrt::to_string(last.GetNamedString(L"created_on", L""));
         auto updatedOn = winrt::to_string(issue.GetNamedString(L"updated_on", L""));
         if (!journalMatchesUpdate(createdOn, updatedOn)) {
