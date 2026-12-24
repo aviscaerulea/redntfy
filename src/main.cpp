@@ -7587,6 +7587,7 @@ static void showRowContextMenu(int issueId, POINT screenPt) {
 
     // 前面化で奪うフォアグラウンドを閉じた後に返すため、元の窓を控える
     const HWND prevFg = GetForegroundWindow();
+    const HWND prevFocus = GetFocus();  // 入力モード中なら、閉じた後に戻す入力欄
     g_rowMenuOpen = true;
     updateListNavHotkeys();  // メニューの上下キー・Enter とコメント欄の Enter を奪わないよう外す
     forceForeground(g_hWnd);
@@ -7648,7 +7649,13 @@ static void showRowContextMenu(int issueId, POINT screenPt) {
     // 自スレッドに残っていれば、入力モード中は一覧（登録欄のキー入力先）へ、それ以外は元の窓へ戻す。
     HWND fg = GetForegroundWindow();
     if (fg && GetWindowThreadProcessId(fg, nullptr) == GetCurrentThreadId()) {
-        if (g_listInputMode && g_listWnd) forceForeground(g_listWnd);
+        if (g_listInputMode && g_listWnd) {
+            forceForeground(g_listWnd);
+            // 元の入力欄へ戻す。（メニュー中に隠れたか無効になった欄には戻さず、WM_SETFOCUS の渡し先に任せる）
+            if (prevFocus && IsChild(g_listWnd, prevFocus)
+                && IsWindowVisible(prevFocus) && IsWindowEnabled(prevFocus))
+                SetFocus(prevFocus);
+        }
         else if (prevFg && IsWindow(prevFg)) SetForegroundWindow(prevFg);
     }
 }
