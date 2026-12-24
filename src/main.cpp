@@ -2627,6 +2627,24 @@ static std::optional<UserNames> resolveUserNames(const Config& cfg, int userId,
     return names;
 }
 
+// 前回状態（state.json）のキャッシュから最終更新者などを写す
+// updated_on が変わらず、必要な値がそろっているときだけ写して true を返す。false なら is は変えない。
+static bool applyCachedUpdater(Issue& is, const PollState& prev) {
+    auto it = prev.issues.find(is.id);
+    if (it == prev.issues.end()) return false;
+    const StateEntry& e = it->second;
+    if (e.updatedOn != is.updatedOn || e.updaterDisplay.empty() || e.authorDisplay.empty() || !e.hasChange)
+        return false;
+    is.updaterId        = e.updaterId;
+    is.updaterDisplay   = e.updaterDisplay;
+    is.updaterFirst     = e.updaterFirst;
+    is.authorDisplay    = e.authorDisplay;
+    is.commenterDisplay = e.commenterDisplay;
+    is.changeOn         = e.changeOn;
+    is.changerId        = e.changerId;
+    return true;
+}
+
 // 一覧・Toast 用に各チケットの最終更新者を確定する
 // updated_on が前回ポーリングから変わっていないチケットは state.json のキャッシュを使う。
 // 変わったチケットと新規のチケットだけ journals を取得する。（定常時の追加 HTTP は変化分のみ）
@@ -2641,19 +2659,7 @@ static void resolveUpdaters(const Config& cfg, std::vector<Issue>& issues,
 {
     for (auto& is : issues) {
         if (g_shutdownRequested) return;
-        auto it = prev.issues.find(is.id);
-        if (it != prev.issues.end() && it->second.updatedOn == is.updatedOn
-            && !it->second.updaterDisplay.empty() && !it->second.authorDisplay.empty()
-            && it->second.hasChange) {
-            is.updaterId        = it->second.updaterId;
-            is.updaterDisplay   = it->second.updaterDisplay;
-            is.updaterFirst = it->second.updaterFirst;
-            is.authorDisplay    = it->second.authorDisplay;
-            is.commenterDisplay = it->second.commenterDisplay;
-            is.changeOn         = it->second.changeOn;
-            is.changerId        = it->second.changerId;
-            continue;
-        }
+        if (applyCachedUpdater(is, prev)) continue;
         LastUpdater lu = fetchLastUpdater(cfg, is.id, is.updatedOn);
         is.updaterId   = lu.userId;
         is.updaterName = lu.userName;
@@ -8705,16 +8711,18 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                     && projectHasOpenVersion(cfg, is.projectId, session.projectHasVersions);
             }
 
+            // 前回状態はここで 1 回だけ読み、先行公開・最終更新者の解決・通知判定で共有する
+            PollState prevState = loadState(dataDir);
+
             // 一覧は最終更新者の解決を待たずに先行公開する。初回起動や移行直後は
             // resolveUpdaters が全件分の HTTP を打つため、完了を待つと一覧が空のまま待たされる。
-            // （姓の列は解決後、deliverPollResults の再公開で入る）
+            // 変化のないチケットの名前と 🆙 は、公開の前に前回状態から写す。
+            // （変化分と新規の行の名前と 🆙 は解決後、deliverPollResults の再公開で入る）
+            for (auto& is : issues) applyCachedUpdater(is, prevState);
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
                 g_issues = issues;
             }
-
-            // 前回状態はここで 1 回だけ読み、最終更新者の解決と通知判定で共有する
-            PollState prevState = loadState(dataDir);
             resolveUpdaters(cfg, issues, prevState, session.userNames);
             if (g_shutdownRequested) break;  // resolveUpdaters は HTTP を伴うため中断を確認する
 
