@@ -1148,6 +1148,22 @@ static void testRoundToDivisorOf60() {
     CHECK(roundToDivisorOf60(60) == 60);
 }
 
+// 整数でない要素（bool・整数値の float）は 1 扱い、不足分は 1 で補完する
+static void testReadSchedule() {
+    const auto tbl = toml::parse("a = [true, 2.0, 6, false, 0]");
+    const auto sched = readSchedule(tbl["a"].as_array());
+    CHECK(sched.has_value());
+    if (!sched) return;
+    CHECK(sched->size() == 24);
+    CHECK((*sched)[0] == 1);
+    CHECK((*sched)[1] == 1);
+    CHECK((*sched)[2] == 6);
+    CHECK((*sched)[3] == 1);
+    CHECK((*sched)[4] == 0);
+    CHECK((*sched)[5] == 1);
+    CHECK(!readSchedule(nullptr).has_value());
+}
+
 // タスクバー沿い軸の中央方向展開
 static void testAlignTowardCenter() {
     // 右寄りのカーソル：奥側の辺を cursor + margin に合わせて手前へ広げる
@@ -1383,6 +1399,7 @@ int main() {
     testBuildListRowsSort();
     testBuildListRowsSortPriorityDue();
     testRoundToDivisorOf60();
+    testReadSchedule();
     testJournalMatchesUpdate();
     testIsWithinHours();
     testNewMarkOf();

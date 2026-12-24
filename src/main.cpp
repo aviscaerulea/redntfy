@@ -1674,7 +1674,7 @@ static std::optional<std::vector<int>> readSchedule(const toml::array* arr) {
     std::vector<int> sched;
     for (const auto& el : *arr) {
         if (sched.size() >= 24) break;
-        int n = (std::min)(60, (std::max)(0, el.value_or(1)));
+        int n = (std::min)(60, (std::max)(0, el.is_integer() ? el.value_or(1) : 1));
         int r = roundToDivisorOf60(n);
         if (r != n) {
             writeLog("schedule[" + std::to_string(sched.size()) + "]: " + std::to_string(n)
@@ -1806,7 +1806,7 @@ static Config loadConfig(const std::wstring& exeDir) {
     // close_status_id は 1〜INT_MAX の整数だけ採用する（範囲外・非整数はログを残して未設定扱い）
     if (auto node = findNode("redmine", "close_status_id")) {
         auto v = node.value<int64_t>();
-        if (v && *v > 0 && *v <= INT_MAX) cfg.closeStatusId = static_cast<int>(*v);
+        if (node.is_integer() && v && *v > 0 && *v <= INT_MAX) cfg.closeStatusId = static_cast<int>(*v);
         else logTypeMismatch("redmine", "close_status_id", "a positive integer");
     }
     // query_ids は 0 以下・非整数の要素と重複 id を除外する。（同じ HTTP を 2 回叩かない）
@@ -1815,6 +1815,7 @@ static Config loadConfig(const std::wstring& exeDir) {
     if (queryNode && !queryNode.is_array()) logTypeMismatch("redmine", "query_ids", "an array of integers");
     if (const auto* arr = queryNode.as_array()) {
         for (const auto& el : *arr) {
+            if (!el.is_integer()) continue;
             auto v = el.value<int64_t>();
             if (!v || *v <= 0 || *v > INT_MAX) continue;
             int id = static_cast<int>(*v);
