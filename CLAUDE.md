@@ -68,7 +68,7 @@ src/main.cpp の該当関数のコメントにある。
   ワーカースレッドはシャットダウン時に join する。COM はワーカースレッドが各自 MTA で、メインスレッドが STA で初期化する。（`ShellExecuteW` と `IShellLink` が STA を要求するため。Toast と JSON の WinRT 呼び出しは STA でも動く）
   終了処理は `wmain` の `teardown` に集約し、正常終了と例外終了で同じ順序を踏む。（順序の理由は同所のコメント）
 
-- 共有状態は `g_mtx`（`g_issues`・`g_pins`・`g_unreadIds`・`g_hiddenIds`・`g_priorities`・`g_priorityPositions`・`g_latestVersion`・`g_registerProject`・`g_personalProjectName`）と atomic（`g_myUserId`・`g_assignedToMeOnly` など）で保護する  
+- 共有状態は `g_mtx`（`g_issues`・`g_pins`・`g_unreadIds`・`g_openedSinceFetch`・`g_hiddenIds`・`g_priorities`・`g_priorityPositions`・`g_latestVersion`・`g_registerProject`・`g_personalProjectName`）と atomic（`g_myUserId`・`g_assignedToMeOnly` など）で保護する  
   `g_currentConfig` は起動時に 1 回設定した後は不変で、ロックなしで読み取る。
 
 - 永続化は `state.json`（検知済み）、`pins.json`（ピン留め）、`hidden.json`（非表示チケットの id 配列）で、書き出しは `atomicWriteJson`（tmp 経由の置換）  

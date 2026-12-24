@@ -593,6 +593,7 @@ static Config                  g_currentConfig;
 
 // 未読チケットの id 集合（g_mtx で保護。一覧の太字表示とバッジ（未読あり）の唯一の根拠）
 // 通知対象になった id を入れ、一覧の行クリックかホット行の Enter でそのチケットを開いた時だけ取り除く。
+// 今回の取得の後に開いたチケット（g_openedSinceFetch）は、通知対象になっても入れない。
 // 一覧を開いただけでは既読にしない。（開いたことは読んだことではない）
 // バッジは buildListRows が返す行、すなわち一覧に出る行だけから判定する。
 // そのため list_limit の窓外と LIST_ROW_MAX の打ち切りで落ちた id は数にも太字にも出ない。
@@ -602,6 +603,11 @@ static Config                  g_currentConfig;
 // 刈り取りはしないので、再び一覧に出た時点で未読として現れる。
 // 永続化しない。
 static std::unordered_set<int> g_unreadIds;
+
+// 直近に成功した取得の後に一覧から開いたチケットの id 集合（g_mtx で保護）
+// 取得から未読の記録までの間に開いたチケットを、後から未読に戻さないために使う。
+// ポーリングスレッドが取得の成功直後に空にする。（取得の開始時に空にすると、取得前に開いた後の更新を見落とす）
+static std::unordered_set<int> g_openedSinceFetch;
 
 // 非表示チケットの id 集合（g_mtx で保護。hidden.json で永続化）
 // 一覧の行右クリックメニューの状態ラジオ（setIssueState）で出入りする。
@@ -5110,6 +5116,7 @@ static void markIssueRead(int issueId) {
     {
         std::lock_guard<std::mutex> lk(g_mtx);
         wasUnread = g_unreadIds.erase(issueId) != 0;
+        g_openedSinceFetch.insert(issueId);
     }
     if (wasUnread && g_hWnd) PostMessage(g_hWnd, WM_UPDATE_TOOLTIP, 0, 0);
 }
@@ -8266,12 +8273,13 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
 // 選定済みの通知対象をユーザへ届ける（未読記録・Toast・通知音・内訳ログ）
 // targets は 1 件以上を前提とする。Toast の失敗（showToast がログに残す）でも通知音は続行する。
 // （音と未読バッジだけでも更新の発生は伝わるため）
+// 未読の記録（g_unreadIds）は Toast より先に行い、今回の取得の後に開いたチケットを除く。（一覧から開いたチケットを、後から未読に戻さないため）
 static void emitNotifications(const Config& cfg, const std::vector<NotifyTarget>& targets) {
     {
-        // 未読 id を記録する。（一覧の太字・未読件数。行クリックかホット行の Enter で開いた分だけ取り除く）
-        // Toast より先に記録する。（通知の処理中に一覧から開いたチケットを、後から未読に戻さないため）
         std::lock_guard<std::mutex> lk(g_mtx);
-        for (const auto& t : targets) g_unreadIds.insert(t.issue->id);
+        for (const auto& t : targets) {
+            if (g_openedSinceFetch.count(t.issue->id) == 0) g_unreadIds.insert(t.issue->id);
+        }
     }
     if (targets.size() == 1) {
         // 1 件：チケット番号＋件名を出し、クリックでそのチケットを開く。
@@ -8714,6 +8722,11 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                     showErrorToast(L"接続エラー", L"Redmine API に接続できません", manualTriggered);
                 waitInterruptible(RETRY_WAIT_MS);
                 continue;
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(g_mtx);
+                g_openedSinceFetch.clear();
             }
 
             writeLog("poll: " + std::to_string(issues.size()) + " issues ("
