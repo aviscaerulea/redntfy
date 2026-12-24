@@ -606,7 +606,7 @@ static std::unordered_set<int> g_unreadIds;
 
 // 直近に成功した取得の後に一覧から開いたチケットの id 集合（g_mtx で保護）
 // 取得から未読の記録までの間に開いたチケットを、後から未読に戻さないために使う。
-// ポーリングスレッドが取得の成功直後に空にする。（取得の開始時に空にすると、取得前に開いた後の更新を見落とす）
+// ポーリングスレッドが取得の成功直後に空にする。（取得の開始時に空にすると、取得中に開いたチケットの、開いた後の更新を見落とす）
 static std::unordered_set<int> g_openedSinceFetch;
 
 // 非表示チケットの id 集合（g_mtx で保護。hidden.json で永続化）
@@ -5039,7 +5039,8 @@ static void showTrayContextMenu(HWND hWnd) {
 
 // トレイアイコンホバー時のチケット一覧表示
 // 契約：IDT_HOVER_TRIGGER の発火（または hover_delay_ms = 0 の即時経路）からのみ呼ばれる。
-// 行メニューと終了の確認ダイアログの表示中・無効モード・トグル OFF（「マウスホバーで一覧を自動表示」）・表示中・再表示抑止中・
+// 行メニューと終了の確認ダイアログの表示中・無効モード・トグル OFF（「マウスホバーで一覧を自動表示」）・
+// 一覧かトレイの右クリックメニューの表示中・再表示抑止中・
 // 非ホバー状態は無反応。
 // カーソルがアイコン上にあることは OS のホバー状態（g_iconHovered）で確認する。
 // 遅延中にアイコンを離れたケースは NIN_POPUPCLOSE がタイマーを取り消すため通常はここへ来ない。
@@ -5940,9 +5941,9 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // チケット行はマウスと、上下キー・Enter・Esc で操作する。（キーは、入力モードでない表示中はホットキーで受ける。
 // updateListNavHotkeys。入力モード中の受け口は listWndProc を参照）
 // 行の右クリックメニューだけは TrackPopupMenu を使い、表示中は離脱監視を止める。（showRowContextMenu）
-// 例外は末尾の登録欄（登録先の確定時のみ）で、登録欄のクリックでだけ
-// WS_EX_NOACTIVATE を外して一覧をアクティブ化し、キー入力を受ける。（入力モード）
-// もう 1 つの例外は表示中の Ctrl+F で、先頭に検索欄を出して同じく入力モードへ入る。（toggleListSearch）
+// 例外として、次の操作では WS_EX_NOACTIVATE を外して一覧をアクティブ化し、キー入力を受ける。（入力モード）
+// 末尾の登録欄（登録先の確定時のみ）か検索欄のクリック・表示中の Ctrl+F（先頭に検索欄を出す。toggleListSearch）・
+// 開閉のショートカットキー（toggleListByHotkey）。
 // 入力モード中は離脱で閉じず、他アプリへの切り替えで入力モードだけ抜ける。
 // 開く：ホバー（OS の NIN_POPUPOPEN 通知から hover_delay_ms 後）または
 // アイコン左クリック（NIN_SELECT、即時）、またはショートカットキー（toggleListByHotkey。検索欄へ入力できる状態で開く）。
@@ -5951,9 +5952,10 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // 検索モードでないときの Esc・表示中のショートカットキー・入力モード中の Alt+F4・
 // トレイの右クリックメニューの表示・無効モードへの遷移。（検索モード中の Esc は検索の解除）
 // 起点によらず同一ルール。
-// 例外は 2 つ。ホバー自動表示から hover_click_guard_ms 以内のアイコン左クリックは無視する。
-// 行メニューと終了の確認ダイアログの表示中は、アイコンの左クリックとホバーを無視する。
-// （詳細は handleTrayLeftClick を参照）
+// 例外として、ホバー自動表示から hover_click_guard_ms 以内のアイコン左クリックは無視する。
+// 行メニューと終了の確認ダイアログの表示中は、アイコンの左クリックとホバー、開閉のショートカットキーを無視する。
+// トレイの右クリックメニューの表示中は、ホバーと開閉のショートカットキーを無視する。
+// （詳細は handleTrayLeftClick・handleTrayHover・toggleListByHotkey を参照）
 
 // 一覧ポップアップのウィンドウクラス名
 static constexpr wchar_t LIST_WND_CLASS[] = L"redntfy_list";
@@ -5985,7 +5987,7 @@ static int g_listHotRow = -1;                    // ホット行（g_listLayout 
 static POINT g_listAnchor = {};                  // 表示位置の基準（新規表示時のカーソル座標。組み直しで再利用）
 static bool  g_listInOverflow = false;           // 新規表示時にアイコンがフライアウト内にあったか（組み直しで再利用）
 static RECT  g_listOverflowRect = {};            // そのときのフライアウト矩形
-static bool  g_listInputMode = false;            // 入力モード（登録欄・検索欄のクリックか Ctrl+F で一覧をアクティブ化している間）
+static bool  g_listInputMode = false;            // 入力モード（登録欄・検索欄のクリック、Ctrl+F、開閉のショートカットキーで一覧をアクティブ化している間）
 // 一覧の検索（Ctrl+F）
 // 一覧は非アクティブでキーが届かないため、Ctrl+F は表示中だけトレイウィンドウのホットキーとして登録する。
 // （表示中は前面アプリの Ctrl+F より優先する。登録は showListPopup の新規表示時、解除は hideListPopup）
@@ -5993,8 +5995,8 @@ static constexpr int HOTKEY_ID_SEARCH = 1;
 static constexpr int IDC_SEARCH_EDIT  = 106;
 // 検索欄の最小幅（px。0 件表示など一覧が狭いときに入力欄が潰れないようにする）
 static constexpr int SEARCH_EDIT_MIN_WIDTH = 240;
-static HWND g_searchEdit   = nullptr;  // 検索欄（初回の Ctrl+F で生成し、以降は使い回す。未生成なら nullptr）
-static bool g_searchActive = false;    // 検索欄を表示中＝検索モード（Ctrl+F のトグルで切り替え、Esc と一覧のクローズで false）
+static HWND g_searchEdit   = nullptr;  // 検索欄（初めて検索を開いたときに生成し、以降は使い回す。未生成なら nullptr）
+static bool g_searchActive = false;    // 検索欄を表示中＝検索モード（Ctrl+F のトグルで切り替え、開閉のショートカットキーで開くと true、Esc と一覧のクローズで false）
 // 検索の解除（Ctrl+F・Esc）でフォアグラウンドを返す先（検索を開いた時点の前面窓。検索欄などのクリックで
 // 入力を再開したときは、その時点の前面窓に更新する）
 // nullptr は開いた時点で入力モードだったことを示し、解除後も入力モードに留まる。
@@ -6149,7 +6151,7 @@ static void applySearchHits() {
     }
 }
 
-// 入力モードへ入る（登録欄・検索欄のクリック時と、Ctrl+F で検索を開くとき）
+// 入力モードへ入る（登録欄・検索欄のクリック時と、Ctrl+F か開閉のショートカットキーで検索を開くとき）
 // WS_EX_NOACTIVATE を外してから前面化し、一覧をアクティブにしてキー入力を受けられるようにする。
 // 前面化は既存の forceForeground を使う。（クリック直後でも確実に権限を得るため）
 static void enterListInputMode(HWND hWnd) {
@@ -6630,7 +6632,7 @@ static LRESULT CALLBACK searchEditSubclassProc(HWND hWnd, UINT msg, WPARAM wPara
     return DefSubclassProc(hWnd, msg, wParam, lParam);
 }
 
-// 検索欄（1 行 Edit）を生成する（初回の Ctrl+F で 1 回。失敗時は次の Ctrl+F で再試行する）
+// 検索欄（1 行 Edit）を生成する（初めて検索を開いたときに 1 回。失敗時は次に検索を開いたときに再試行する）
 // 表示・位置・大きさは showListPopup が g_searchActive に合わせて決める。
 static bool createSearchEdit(HWND parent) {
     g_searchEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
@@ -6878,7 +6880,7 @@ static void startListWatch(HWND trayWnd, HWND hWnd) {
 // 離脱監視の状態（猶予・タイマー）は引き継ぐ。ホット行は、キーで選んだ行なら同じチケットの行へ移し
 // （一覧から消えたら選択を外す）、検索の一致がなく選択なしならそのまま、それ以外は現在のカーソル位置から求め直す。
 // 登録欄（登録先の確定時）は常に末尾の行で、作業領域による打ち切りでも必ず残す。
-// 検索欄（Ctrl+F で表示中のみ）は常に先頭の行に置き、一致した行の着色は組み直しのたびに判定し直す。
+// 検索欄（検索モード中のみ）は常に先頭の行に置き、一致した行の着色は組み直しのたびに判定し直す。
 // 子コントロールは組み直しのたびに置き直し、入力中の内容とフォーカスはそのまま保つ。
 // 新規表示では検索の Ctrl+F をホットキー登録する。（解除は hideListPopup）
 // 組み直しでは Z 順を変えない。（最前面へ上げ直すと、表示中の行メニュー・終了の確認ダイアログを一覧が覆うため）
@@ -7087,10 +7089,10 @@ static void hideListPopup(HWND trayWnd) {
     updateTrayTooltip(trayWnd);
 }
 
-// 一覧の検索を開始する（検索欄の非表示中の Ctrl+F）
+// 一覧の検索を開始する（検索欄の非表示中の Ctrl+F と、開閉のショートカットキーで一覧を開いたとき）
 // 先頭に検索欄を出し、入力モードへ入って検索欄へフォーカスを渡す。
 // 入力モードでなかったときは、その時点の前面窓を解除時に返す先として控える。（入力の再開時に listWndProc が更新する）
-// 入力モード（登録欄の入力中）から開いたときは控えず、解除後も入力モードに留める。
+// 入力モード（登録欄の入力中や、検索の解除後に入力モードが残っている間）から開いたときは控えず、解除後も入力モードに留める。
 static void openListSearch(HWND trayWnd) {
     if (!g_searchEdit && !createSearchEdit(g_listWnd)) return;
     g_searchReturnFg = g_listInputMode ? nullptr : GetForegroundWindow();
@@ -7826,7 +7828,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         else if (event == NIN_POPUPOPEN) {
             // OS のホバー検出。カーソルがアイコン上に留まったと OS が判定した時点で届く。
             // hover_delay_ms はここからの追加遅延として効かせる。
-            // 抑止判定（無効モード・トグル OFF・表示中・再表示抑止）は handleTrayHover が
+            // 抑止判定（無効モード・トグル OFF・一覧かトレイの右クリックメニューの表示中・再表示抑止）は handleTrayHover が
             // 行うため、ここでは該当時にタイマーを張らないだけの早期判定とする
             g_iconHovered = true;
             if (!isDisabled() && g_hoverPopupEnabled.load()
