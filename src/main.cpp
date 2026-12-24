@@ -7788,7 +7788,8 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             if (isListPopupVisible()) showListPopup(hWnd, true);  // 説明欄を閉じた行高で組み直す
         }
         updateRegisterControls();
-        if (g_listInputMode && g_regEdit) SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
+        const bool searchFocused = g_searchActive && GetFocus() == g_searchEdit;
+        if (g_listInputMode && g_regEdit && !searchFocused) SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
         return 0;
     }
     // 行メニューからの更新の完了通知（成功なら即時ポーリングで更新結果を一覧へ反映する）
