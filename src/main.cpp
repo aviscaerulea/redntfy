@@ -7924,7 +7924,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         const bool searchFocused = g_searchActive && GetFocus() == g_searchEdit;
         // ショートカットキーで開いた一覧で、一覧自体が行選択のキーを受けている（WM_SETFOCUS と同じ条件）
         const bool rowFocused = g_listKeyboardOpened && !g_searchActive && GetFocus() == g_listWnd;
-        if (g_listInputMode && g_regEdit && !searchFocused && !rowFocused)
+        if (g_listInputMode && g_regEdit && !g_rowMenuOpen && !searchFocused && !rowFocused)
             SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
         return 0;
     }
