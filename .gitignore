@@ -10,6 +10,7 @@
 !/Taskfile.yml
 !/build.ps1
 !/redntfy.toml
+!/spec.md
 
 # 管理対象ディレクトリ
 !/.github/
