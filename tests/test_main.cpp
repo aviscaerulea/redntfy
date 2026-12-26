@@ -823,14 +823,20 @@ static void testSelectNotifyTargets() {
         r = selectNotifyTargets(issues, prev, false, ME, {}, &muted);
         CHECK(r && r->size() == 3 && (*r)[0].updaterName == "自分");
     }
-    // 前回追跡していないクエリだけに属する新規は黙って採用する（通知しない）
+    // 前回追跡していないクエリだけに属する新規は黙って採用する（通知せず、自分の起票・更新でも抑止件数に数えない）
     {
         auto prev = makePrevState();
-        auto is   = makeIssue(105);
-        is.queryIds = {2};
-        std::vector<Issue> issues{is};
-        auto r = selectNotifyTargets(issues, prev, true, ME);
+        auto others = makeIssue(105);
+        auto mine   = makeIssue(118);
+        mine.authorId = ME;
+        auto updatedByMe = makeIssue(119);
+        updatedByMe.updaterId = ME;
+        std::vector<Issue> issues{others, mine, updatedByMe};
+        for (auto& is : issues) is.queryIds = {2};
+        int muted = -1;
+        auto r = selectNotifyTargets(issues, prev, true, ME, {}, &muted);
         CHECK(r && r->empty());
+        CHECK(muted == 0);
     }
     // 既知チケット：updated_on の進行は Updated、変化なしは通知なし
     {

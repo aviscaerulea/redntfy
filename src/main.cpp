@@ -8298,16 +8298,6 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
             muteOwnChanges && othersBeforeOwn ? is.otherChangerName : is.updaterName;
         auto it = prev.issues.find(is.id);
         if (it == prev.issues.end()) {
-            // 取得開始と同じ秒は「以降」に含める。polled_on と updated_on は共に秒精度で、
-            // 取得開始と同じ秒の更新は次回に同値で現れるため。（同じ秒に取得済みの
-            // チケットは prev.issues にあり、この分岐には来ない）
-            const bool recentUpdate   = !prev.polledOn.empty() && is.updatedOn >= prev.polledOn;
-            const bool updatedByOther = recentUpdate && is.updaterId != 0 && (!ownUpdate || othersBeforeOwn);
-            // 新規流入（自分の起票は、他人の直近の更新による流入を除いて通知しない。muteOwnChanges OFF なら通知に倒す）
-            if (muteOwnChanges && myUserId != 0 && is.authorId == myUserId && !updatedByOther) {
-                ++muted;
-                continue;
-            }
             // 前回追跡していたクエリのいずれにも属さないチケットは、query_ids へ追加した
             // 直後のクエリ固有の既存チケットなので黙って採用する。（既知チケットの流入抑止と
             // 同じ方針。通知するとサマリ Toast・通知音・未読バッジが件数分跳ね上がる）
@@ -8321,6 +8311,16 @@ static std::optional<std::vector<NotifyTarget>> selectNotifyTargets(
                 }
             }
             if (!inKnown) continue;
+            // 取得開始と同じ秒は「以降」に含める。polled_on と updated_on は共に秒精度で、
+            // 取得開始と同じ秒の更新は次回に同値で現れるため。（同じ秒に取得済みの
+            // チケットは prev.issues にあり、この分岐には来ない）
+            const bool recentUpdate   = !prev.polledOn.empty() && is.updatedOn >= prev.polledOn;
+            const bool updatedByOther = recentUpdate && is.updaterId != 0 && (!ownUpdate || othersBeforeOwn);
+            // 新規流入（自分の起票は、他人の直近の更新による流入を除いて通知しない。muteOwnChanges OFF なら通知に倒す）
+            if (muteOwnChanges && myUserId != 0 && is.authorId == myUserId && !updatedByOther) {
+                ++muted;
+                continue;
+            }
             // 自分の更新が原因の流入は通知しない。既存チケットは自分の操作（期日削除等）で
             // 保存クエリの条件に入り直すことがある。起票者チェックだけでは弾けないため、
             // 前回ポーリングの取得開始以降に更新されたチケットは最終更新者でも判定する。
