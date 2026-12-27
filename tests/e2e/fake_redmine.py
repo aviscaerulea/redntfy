@@ -216,7 +216,7 @@ class FakeRedmine:
         redmine = self
 
         class Handler(BaseHTTPRequestHandler):
-            """GET だけに応答するハンドラー"""
+            """GET に応答し、書き込みの要求は記録して拒むハンドラー"""
 
             def do_GET(self) -> None:
                 """要求を記録と照合し、JSON で応答する"""
@@ -224,13 +224,30 @@ class FakeRedmine:
                 if self.headers["X-Redmine-API-Key"] != API_KEY:
                     redmine.unexpected.append(f"{url.path}：API キーが違う")
                 with redmine._lock:
-                    status, body = redmine._respond(url.path, parse_qs(url.query))
+                    try:
+                        status, body = redmine._respond(url.path, parse_qs(url.query))
+                    except Exception:
+                        redmine.unexpected.append(self.path)
+                        status, body = 500, {}
                     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def do_POST(self) -> None:
+                """登録の要求を記録して拒む"""
+                self._reject_write()
+
+            def do_PUT(self) -> None:
+                """更新の要求を記録して拒む"""
+                self._reject_write()
+
+            def _reject_write(self) -> None:
+                """対応していない書き込みの記録と 501 の応答"""
+                redmine.unexpected.append(f"{self.command} {self.path}")
+                self.send_error(501)
 
             def log_message(self, format: str, *args: object) -> None:
                 """標準エラー出力へのアクセスログの抑止"""
