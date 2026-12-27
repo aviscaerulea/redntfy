@@ -58,6 +58,13 @@ tasks:
       # ビルド直後の exe がウイルス対策ソフトに隔離される前に実行するため、同一コマンドで連結する
       - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}" -Test && "{{.OUT_DIR}}/redntfy_test.exe"
 
+  test-e2e:
+    desc: 通しテスト専用の exe をビルドし、偽の Redmine サーバーにつないで実行（常用中のアプリは止めない）
+    cmds:
+      - mkdir -p "{{.OUT_DIR}}/e2e"
+      - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}/e2e"
+      - uv run --no-project --python 3.12 python -m unittest discover -s tests/e2e
+
   rebuild:
     desc: 実行中のバイナリを停止し、クリーンビルドして再起動する
     cmds:

@@ -25,6 +25,7 @@
 # 管理対象内の除外
 *.local.*
 .env
+__pycache__/
 
 # GitHub Pages（Jekyll）のローカルビルド成果物
 /docs/_site/

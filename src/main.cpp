@@ -245,6 +245,8 @@ static constexpr wchar_t CONFIG_LOCAL_FILENAME[] = L"redntfy.local.toml";
 // データディレクトリ名（%LOCALAPPDATA% 直下。getDataDir を参照）
 static constexpr wchar_t DATA_DIR_NAME[] = L"redntfy";
 
+static constexpr wchar_t TRAY_CLASS_NAME[] = L"redntfy_tray";
+
 // 検知済み状態の永続化ファイル名（データディレクトリに保存）
 static constexpr wchar_t STATE_FILENAME[] = L"state.json";
 
@@ -700,10 +702,31 @@ struct SoundContext {
     Config cfg;
 };
 
+// ==================== テスト用の起動 ====================
+
+static constexpr wchar_t TEST_DIR_OPTION[]  = L"--test-dir";
+static constexpr wchar_t TOAST_RECORD_FILENAME[] = L"toasts.log";
+
+static std::wstring g_testDir;
+
+// 起動引数の解釈（--test-dir の指定に誤りがあれば false）
+static bool parseArgs(int argc, wchar_t** argv) {
+    if (argc < 2 || wcscmp(argv[1], TEST_DIR_OPTION) != 0) return true;
+    if (argc != 3 || !PathIsDirectoryW(argv[2])) return false;
+    g_testDir = argv[2];
+    return true;
+}
+
+// 常用のインスタンスと衝突しない、Job・ウィンドウクラス・レジストリキーの名前
+static std::wstring instanceName(const wchar_t* base) {
+    return g_testDir.empty() ? std::wstring(base) : std::wstring(base) + L"_test";
+}
+
 // ==================== ユーティリティ ====================
 
-// exe のあるディレクトリパスを取得する
+// exe のあるディレクトリパスを取得する（テスト用の起動では --test-dir のディレクトリ）
 static std::wstring getExeDir() {
+    if (!g_testDir.empty()) return g_testDir;
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     PathRemoveFileSpecW(path);
@@ -717,7 +740,9 @@ static std::wstring getExeDir() {
 // 動かすため。ユーザが編集する設定ファイルは Scoop の persist と整合させて exe 同フォルダのまま。
 // 既知フォルダを解決できない、またはディレクトリを作成できなければ空文字を返す。
 // （ログも状態も残せないため呼び出し側は起動を中止する）
+// テスト用の起動では --test-dir のディレクトリを返す。
 static std::wstring getDataDir() {
+    if (!g_testDir.empty()) return g_testDir;
     PWSTR base = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &base)))
         return {};
@@ -2933,7 +2958,7 @@ static constexpr const wchar_t* REG_RUN_VALUE_NAME  = L"redntfy";
 // キーまたは値が存在しない場合は defaultVal を返す
 static DWORD readRegDword(const wchar_t* valueName, DWORD defaultVal) {
     DWORD value = 0, size = sizeof(value);
-    if (RegGetValueW(HKEY_CURRENT_USER, REG_KEY_PATH, valueName,
+    if (RegGetValueW(HKEY_CURRENT_USER, instanceName(REG_KEY_PATH).c_str(), valueName,
             RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS)
         return value;
     return defaultVal;
@@ -2943,7 +2968,7 @@ static DWORD readRegDword(const wchar_t* valueName, DWORD defaultVal) {
 // キーが存在しない場合は自動作成する
 static void writeRegDword(const wchar_t* valueName, DWORD value) {
     HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY_PATH, 0, nullptr,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, instanceName(REG_KEY_PATH).c_str(), 0, nullptr,
             0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
         writeLog("registry key create failed: " + wideToUtf8(valueName));
         return;
@@ -2958,11 +2983,11 @@ static void writeRegDword(const wchar_t* valueName, DWORD value) {
 // キーまたは値が存在しない場合は空文字列を返す
 static std::wstring readRegString(const wchar_t* valueName) {
     DWORD type = 0, size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, REG_KEY_PATH, valueName,
+    if (RegGetValueW(HKEY_CURRENT_USER, instanceName(REG_KEY_PATH).c_str(), valueName,
             RRF_RT_REG_SZ, &type, nullptr, &size) != ERROR_SUCCESS || size == 0)
         return {};
     std::wstring value(size / sizeof(wchar_t), L'\0');
-    if (RegGetValueW(HKEY_CURRENT_USER, REG_KEY_PATH, valueName,
+    if (RegGetValueW(HKEY_CURRENT_USER, instanceName(REG_KEY_PATH).c_str(), valueName,
             RRF_RT_REG_SZ, &type, value.data(), &size) != ERROR_SUCCESS)
         return {};
     value.resize(size / sizeof(wchar_t));
@@ -2975,7 +3000,7 @@ static std::wstring readRegString(const wchar_t* valueName) {
 // キー REG_KEY_PATH が存在しない場合は RegCreateKeyExW が自動作成する。
 static void writeRegString(const wchar_t* valueName, const std::wstring& value) {
     HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY_PATH, 0, nullptr,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, instanceName(REG_KEY_PATH).c_str(), 0, nullptr,
             0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
         writeLog("registry key create failed: " + wideToUtf8(valueName));
         return;
@@ -3655,6 +3680,12 @@ static std::wstring buildIconTag() {
     return tag;
 }
 
+// テスト用の起動で、Toast の XML を 1 行 1 通で記録する
+static void recordToast(const std::wstring& xml) {
+    std::ofstream(g_testDir + L"\\" + TOAST_RECORD_FILENAME, std::ios::binary | std::ios::app)
+        << wideToUtf8(xml) + "\n";
+}
+
 // Toast XML を WinRT に渡して通知を表示する
 //
 // https:// / http:// 以外のスキームは拒否して任意プロトコルハンドラの悪用を防ぐ。
@@ -3663,6 +3694,7 @@ static std::wstring buildIconTag() {
 // チケットでない Toast は呼び出し側が文言を差し替える。
 // 例外は投げない。WinRT の失敗は Toast の 1 行目を添えてログに残し、呼び出し側の処理は続ける。
 // （どの呼び出し側も Toast の失敗で処理を変えないため、例外処理をここに集約する）
+// テスト用の起動では表示せず、recordToast で記録する。
 static void dispatchToastXml(std::wstring xml, const std::wstring& permalink,
                              const std::wstring& line1,
                              const std::wstring& buttonLabel = L"チケットを開く")
@@ -3678,6 +3710,10 @@ static void dispatchToastXml(std::wstring xml, const std::wstring& permalink,
     try {
         winrt::Windows::Data::Xml::Dom::XmlDocument doc;
         doc.LoadXml(xml);
+        if (!g_testDir.empty()) {
+            recordToast(xml);
+            return;
+        }
 
         auto notifier = winrt::Windows::UI::Notifications::ToastNotificationManager
             ::CreateToastNotifier(APP_AUMID);
@@ -8090,16 +8126,17 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 // 唯一の操作面かつ唯一の終了経路のため、呼び出し側は失敗時に常駐へ進まず終了すること。
 // （ウィンドウ無しでメッセージループに入ると、終了手段のない不可視常駐になる）
 static HWND createTrayWindow() {
+    const std::wstring className = instanceName(TRAY_CLASS_NAME);
     WNDCLASSEXW wc = {};
     wc.cbSize        = sizeof(wc);
     wc.lpfnWndProc   = trayWndProc;
     wc.hInstance     = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"redntfy_tray";
+    wc.lpszClassName = className.c_str();
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
         writeLog("RegisterClassExW failed: " + std::to_string(GetLastError()));
         return nullptr;
     }
-    HWND hWnd = CreateWindowExW(0, L"redntfy_tray", nullptr, 0,
+    HWND hWnd = CreateWindowExW(0, className.c_str(), nullptr, 0,
         0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
     if (!hWnd)
         writeLog("CreateWindowExW failed: " + std::to_string(GetLastError()));
@@ -8901,8 +8938,11 @@ static void waitSoundThreadOrExit(UINT exitCode) {
 // ログ初期化 → 多重起動制御（Job Object、新プロセス優先）→ WinRT・トレイ・NIC 監視の初期化
 // → 設定読込と必須キーの静的検証 → ポーリングスレッド起動 → メッセージループ → 終了処理の順。
 // 設定不備では終了せず無効モードで常駐する。
-// 終了コード：0 = 正常、1 = トレイウィンドウ生成失敗（fail-fast）、2 = 予期しない初期化エラー。
-int wmain() {
+// 引数 --test-dir <dir> は通しテスト用で、設定・状態・ログを <dir> に置き、常用のインスタンスと共存する。
+// 終了コード：0 = 正常、1 = トレイウィンドウ生成失敗（fail-fast）、2 = 予期しない初期化エラーか引数の誤り。
+int wmain(int argc, wchar_t** argv) {
+    if (!parseArgs(argc, argv)) return 2;
+
     // ログ初期化（Job Object 処理前に実施してすべてのイベントをログに残す）
     auto exeDir = getExeDir();
     g_exeDir = exeDir;
@@ -8922,7 +8962,8 @@ int wmain() {
     // 子プロセスを自動的に Job 外へ出す。（BREAKAWAY_OK は CREATE_BREAKAWAY_FROM_JOB を
     // 指定した子にしか効かず、ShellExecuteW 経由の子には効かない）
     bool prevAlive = false;
-    HANDLE hJob = CreateJobObjectW(nullptr, L"Local\\redntfy_job");
+    const std::wstring jobName = instanceName(L"Local\\redntfy_job");
+    HANDLE hJob = CreateJobObjectW(nullptr, jobName.c_str());
     if (hJob && GetLastError() == ERROR_ALREADY_EXISTS) {
         writeLog("terminating previous instance");
         // Job 名は旧 redntfy が Job ハンドルを閉じる（プロセス終了でハンドルテーブルが解放される）
@@ -8934,12 +8975,12 @@ int wmain() {
         // 戻り値 true：待ちを終える。Job 名が解放され hJob が自分の新しい Job になったか、
         // 作成が ERROR_ALREADY_EXISTS 以外で失敗し hJob が nullptr（待っても解消しないため打ち切る）。
         // 戻り値 false：上限に達し hJob は最後に開いた既存 Job で、TerminateJobObject に使える。
-        auto waitJobNameReleased = [&hJob]() {
+        auto waitJobNameReleased = [&hJob, &jobName]() {
             ULONGLONG deadline = GetTickCount64() + PREV_INSTANCE_WAIT_MS;
             for (;;) {
                 CloseHandle(hJob);
                 Sleep(PREV_INSTANCE_POLL_MS);
-                hJob = CreateJobObjectW(nullptr, L"Local\\redntfy_job");
+                hJob = CreateJobObjectW(nullptr, jobName.c_str());
                 if (!hJob || GetLastError() != ERROR_ALREADY_EXISTS) return true;
                 if (GetTickCount64() >= deadline) return false;
             }
@@ -8947,7 +8988,7 @@ int wmain() {
         // まず旧インスタンスのトレイウィンドウへ「終了」を投函して正常終了を促す。
         // 強制終了だと通知音再生中のダッキング（他プロセスのミュート）が復元されず、
         // 対象アプリがミュートのまま残るため。待ちきれない場合だけ TerminateJobObject に切り替える。
-        HWND prevWnd = FindWindowW(L"redntfy_tray", nullptr);
+        HWND prevWnd = FindWindowW(instanceName(TRAY_CLASS_NAME).c_str(), nullptr);
         bool exited = false;
         if (prevWnd && PostMessageW(prevWnd, WM_COMMAND, IDM_EXIT, 0)) {
             exited = waitJobNameReleased();
@@ -9023,7 +9064,7 @@ int wmain() {
         // Toast と JSON の WinRT 呼び出しは STA でも動く。（他のスレッドは各自 MTA を初期化する）
         winrt::init_apartment(winrt::apartment_type::single_threaded);
         SetCurrentProcessExplicitAppUserModelID(APP_AUMID);
-        ensureShortcut();
+        if (g_testDir.empty()) ensureShortcut();
         WM_TASKBAR_CREATED = RegisterWindowMessageW(L"TaskbarCreated");
         g_hWnd = createTrayWindow();
         if (!g_hWnd) {

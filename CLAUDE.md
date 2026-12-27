@@ -8,12 +8,14 @@
 - go-task（Taskfile ランナー）
 - PowerShell 7（pwsh）
 - git（バージョン番号を `git describe --tags` から生成）
+- uv（通しテストの Python を実行）
 
 ## ビルド方法
 
 ```powershell
 task build      # 通常ビルド（out/redntfy.exe。アセットも out/ にコピー）
 task test       # 単体テストをビルドして実行（out/redntfy_test.exe）
+task test-e2e   # 通しテスト専用の exe（out/e2e/redntfy.exe）をビルドして実行（常用中のアプリは止めない）
 task rebuild    # クリーンビルドして再起動
 task release    # リリースビルド（最適化＋zip 作成）
 task clean      # 成果物削除（実行中プロセスは強制終了）
@@ -25,7 +27,25 @@ build.ps1 は `Microsoft.VisualStudio.DevShell.dll` + `Enter-VsDevShell` で VC+
 
 単体テストは `task test` で実行する。実体は tests/test_main.cpp で、src/main.cpp を丸ごと
 include して static 関数を直接検査する自前ミニハーネスだ。対象は純粋ロジックのみで、
-HTTP・UI・音声は含まない。アプリ全体の動作確認は `out/redntfy.exe` を起動して行う。
+HTTP・UI・音声は含まない。
+
+通しテストは `task test-e2e` で実行する。tests/e2e/ の Python（標準ライブラリだけを使う）が、実際の exe を偽の
+Redmine サーバーにつないで起動し、`spec.md` の要件を番号ごとに確かめる。テスト名の先頭が要件の番号を表す。
+（`test_DET_1_new_issue` は `DET-1`）
+
+- 通知の要件（`spec.md`）を足すか変えるときは、次の項目に挙げる対象外の要件を除き、対応する通しテストも足すか直す
+- 音、未読、Toast の実際の表示の要件は対象外とする（`TST-5` から `TST-7`、`TST-9` から `TST-11`、`TST-13`、`MAN-5`）
+
+- 通しテストの exe は `--test-dir <dir>` で起動する  
+  利用者に告知しないテスト専用の引数で、設定、状態、ログ、`sound.wav` の置き場を `<dir>` に変える。
+  多重起動制御の Job、トレイのウィンドウクラス、レジストリキーの名前に `_test` を付けるので、常用中のアプリと同時に動かせる。
+  Toast は表示せず、XML を `<dir>/toasts.log` に 1 行 1 通で書く。
+  スタートアップ登録は分離していない。`--test-dir` の起動でトレイメニューから切り替えると、常用の登録が変わる。
+
+- 取得を起動直後の 1 回と「今すぐ更新」だけにするため、テストの schedule は全時間帯を 0 にする  
+  1 以上にすると、定期の取得や NIC の変化による取得が割り込み、結果が実行ごとに変わる。
+
+アプリ全体の動作確認は `out/redntfy.exe` を起動して行う。
 
 - 接続情報なしでも起動確認できる。`[redmine]` の url が不正、または api_key が空（キー不在を含む）なら無効モードで常駐する（挙動は「実装上の注意点」の無効モードの項）  
   環境変数 `REDMINE_API_KEY` に値があると api_key が空にならず、api_key 空による無効モードを再現できないため、確認時はこの環境変数を外して起動する。
