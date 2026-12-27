@@ -4557,29 +4557,15 @@ static bool drawPinMarkColor(HDC hdc, const RECT& rect, COLORREF bgColor, COLORR
     return true;
 }
 
-// フォアグラウンド権限を確実に取得するユーティリティ
-// 起動直後は自プロセスがフォアグラウンド権限を持たないため SetForegroundWindow が失敗する。
-// 現フォアグラウンドスレッドの入力キューに一時アタッチして権限制限を回避する。
-static void forceForeground(HWND hWnd) {
-    HWND  hFg   = GetForegroundWindow();
-    DWORD fgTid = hFg ? GetWindowThreadProcessId(hFg, nullptr) : 0;
-    DWORD myTid = GetCurrentThreadId();
-    if (fgTid != 0 && fgTid != myTid) {
-        AttachThreadInput(myTid, fgTid, TRUE);
-        SetForegroundWindow(hWnd);
-        AttachThreadInput(myTid, fgTid, FALSE);
-        return;
-    }
-    SetForegroundWindow(hWnd);
-}
-
 // 表示用文字列を最大文字数で省略する（超過分を切り詰める）
 // UTF-16 単位で数えるため、サロゲートペアの途中で切らないよう上位サロゲート終わりは 1 つ手前で切る。
+// 先頭のサロゲートペアだけは、上限が 1 でもペアごと残す。（空になって絵文字のマーカーが消えるのを防ぐ）
 // ellipsis=true（デフォルト）で切り詰めた印の "…" を末尾に付ける。
 static std::wstring truncateText(const std::wstring& s, size_t maxChars, bool ellipsis = true) {
     if (s.size() <= maxChars) return s;
     size_t cut = maxChars;
-    if (cut > 0 && s[cut - 1] >= 0xD800 && s[cut - 1] <= 0xDBFF) --cut;
+    if (cut > 0 && s[cut - 1] >= 0xD800 && s[cut - 1] <= 0xDBFF) cut = (cut == 1) ? 2 : cut - 1;
+    if (cut >= s.size()) return s;
     return ellipsis ? s.substr(0, cut) + L"…" : s.substr(0, cut);
 }
 
@@ -5161,7 +5147,7 @@ static void showTrayContextMenu(HWND hWnd) {
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, MF_STRING, IDM_EXIT,    L"終了");
     auto pos = computeTrayPopupPos(pt);
-    forceForeground(hWnd);
+    SetForegroundWindow(hWnd);
     TrackPopupMenu(hMenu, TPM_RIGHTBUTTON | pos.alignFlags, pos.x, pos.y, 0, hWnd, nullptr);
     // 通知領域のメニューの定石（KB135788）。前面化した所有者へ空メッセージを送り、
     // メニュー外クリックで閉じない症状と、2 回目がすぐ閉じる症状を防ぐ
@@ -5875,7 +5861,7 @@ static std::wstring describeHttpError(DWORD status, const std::string& resp,
                                       const wchar_t* forbidden, const wchar_t* notFound,
                                       const wchar_t* unprocessable) {
     switch (status) {
-    case 0:   return L"Redmine に接続できません";
+    case 0:   return L"Redmine から応答がありません。反映済みの場合があるため、Redmine で確かめてから操作し直してください";
     case 403: return forbidden;
     case 404: return notFound;
     case 422:
@@ -5905,6 +5891,7 @@ static bool startWorkerThread(std::thread& worker, bool& busy, const char* tag, 
 
 // 登録要求の送信スレッド本体（submitRegistration が 1 回の送信ごとに起動する）
 // 成否はログに残し、失敗時は Toast で知らせる。最後に必ず WM_REGISTER_DONE を投函する。
+// 応答がないとき（status 0）は登録済みの場合があるため、即時ポーリングで一覧へ反映する。
 // 失敗 Toast は showErrorToast を使わない。（ポーリングの接続エラー Toast の 30 分クールダウンと共有させないため）
 static void registerIssueThreadFunc(std::string body) {
     WinRtApartment apartment;  // 応答の JSON 解析と Toast のため
@@ -5933,6 +5920,7 @@ static void registerIssueThreadFunc(std::string body) {
                       L"");
         }
     }
+    if (status == 0) g_reflectPoll.store(true);
     if (g_hWnd) PostMessage(g_hWnd, WM_REGISTER_DONE, ok ? 1 : 0, 0);
 }
 
@@ -5962,7 +5950,7 @@ static void submitRegistration() {
 // 優先度・期日・終了（close_status_id）を PUT /issues/{id}.json で 1 項目ずつ更新する。
 // 送信は専用スレッド（issueUpdateThreadFunc）で行い、完了を WM_ISSUE_UPDATE_DONE でメインへ返す。
 // 成功時は g_reflectPoll で即時ポーリングし、一覧の組み直しを更新の応答とする。（成功 Toast は出さない）
-// 終了できなくてもコメントが記録された場合は、同じく即時ポーリングで一覧へ反映する。
+// 終了できなくてもコメントが記録された場合と、応答がなく反映の有無が分からない場合は、同じく即時ポーリングで一覧へ反映する。
 // 自分の操作による更新は g_muteOwnChanges（既定 ON）が通知を抑止するため、更新で Toast は鳴らない。
 // （前回ポーリング以降に未返信の他人の主要変更があったチケットだけは、その変更を知らせる Toast が鳴る）
 
@@ -6014,10 +6002,12 @@ static StatusVerify verifyIssueStatus(const Config& cfg, int issueId, int expect
 // DestroyWindow より前に join する。（メインスレッド専用で起動・join する）
 static std::thread g_issueUpdateThread;
 static bool g_issueUpdateBusy = false;  // 更新要求の送信中（メインスレッド専用。完了通知で戻す）
+static std::unordered_map<int, std::wstring> g_unsentCloseNotes;
 
 // 更新要求の送信スレッド本体（startIssueUpdate が 1 回の送信ごとに起動する）
 // 成否はログに残し、失敗時は Toast で知らせる。最後に必ず WM_ISSUE_UPDATE_DONE を投函する。
 // 失敗 Toast は showErrorToast を使わない。（ポーリングの接続エラー Toast の 30 分クールダウンと共有させないため）
+// 終了の要求（expectStatusId が正）が受理されてコメントが記録されたら、完了通知の lParam でチケット id を返す。
 // expectStatusId が正なら、更新の成功後にチケットを取得し直し、ステータスがその id になったかを照合する。
 // Redmine はワークフローで許可されない遷移・未完了の子チケット・ブロック関連などで選べない status_id を
 // エラーにせず黙って捨て、204 を返すため。（ステータスだけの更新では何も変わらないまま成功に見える）
@@ -6032,7 +6022,8 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
     const std::string resp = redminePut(issueUrl(cfg, issueId) + L".json", cfg.apiKey, body, &status);
     // Redmine は 204 を返すが、版やプロキシによっては 200 になるため両方を成功とする
     bool ok = (status == 204 || status == 200);
-    bool reflect = ok;  // 一覧へ反映すべき変更がサーバーに残ったか（完了通知で即時ポーリングを求める）
+    const int closeAcceptedId = (ok && expectStatusId > 0) ? issueId : 0;
+    bool reflect = ok || status == 0;  // 一覧へ反映すべき変更がサーバーに残り得るか（完了通知で即時ポーリングを求める）
     // notes（ユーザが書いたコメント）はログに残さず、有無だけを書く。（登録が説明文をログに出さないのと揃える）
     const std::string logBody = notesSent
         ? "status_id=" + std::to_string(expectStatusId) + " with notes" : body;
@@ -6053,7 +6044,7 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
                                    L"チケットが見つかりません", L"変更内容が受け付けられませんでした");
     }
     if (!ok && apartment.ok) showToast(title, L"#" + std::to_wstring(issueId) + L"：" + reason, L"");
-    if (g_hWnd) PostMessage(g_hWnd, WM_ISSUE_UPDATE_DONE, reflect ? 1 : 0, 0);
+    if (g_hWnd) PostMessage(g_hWnd, WM_ISSUE_UPDATE_DONE, reflect ? 1 : 0, closeAcceptedId);
 }
 
 // チケット更新の送信を開始する（メインスレッド。送信中は何もしない）
@@ -6082,7 +6073,8 @@ static void startIssueUpdate(int issueId, const std::string& body, int expectSta
 // 入力モード中は離脱で閉じず、他アプリへの切り替えで入力モードだけ抜ける。
 // 開く：ホバー（OS の NIN_POPUPOPEN 通知から hover_delay_ms 後）または
 // アイコン左クリック（NIN_SELECT、即時）、またはショートカットキー（toggleListByHotkey。検索欄へ入力できる状態で開く）。
-// 閉じる：アイコンとポップアップ両方からの離脱（IDT_LIST_WATCH が監視。入力モード中は除く）・
+// 閉じる：アイコンとポップアップ両方からの離脱（IDT_LIST_WATCH が監視。入力モード中と、Ctrl+Enter で
+// 行を開いてからカーソルがどちらかに入るまで（g_listKeepOpen）は除く）・
 // アイコン左クリックのトグル・行クリックかホット行の Enter でチケットかクエリ画面（フッタ・0 件行）を開いたとき（Ctrl 押下中を除く）・
 // 検索モードでないときの Esc・表示中のショートカットキー・入力モード中の Alt+F4・
 // トレイの右クリックメニューの表示・無効モードへの遷移。（検索モード中の Esc は検索の解除）
@@ -6140,6 +6132,7 @@ static HWND g_searchReturnFg = nullptr;
 // カーソルが一覧から離れているため、検索を解除しても一覧はアクティブのまま残し、一覧自体が上下キー・Enter・Esc を受ける。
 // （前面窓へフォアグラウンドを返すと、離脱監視が直ちに一覧を閉じるため）
 static bool g_listKeyboardOpened = false;
+static bool g_listKeepOpen = false;
 
 // 一覧のキー操作（上下キーで行を選び、Enter で開き、Esc で検索の解除か一覧のクローズ）
 // 入力モードでない表示中は一覧にキーが届かないため、上下キー・Enter・Ctrl+Enter・Esc をトレイウィンドウの
@@ -6288,12 +6281,12 @@ static void applySearchHits() {
 
 // 入力モードへ入る（登録欄・検索欄のクリック時と、Ctrl+F か開閉のショートカットキーで検索を開くとき）
 // WS_EX_NOACTIVATE を外してから前面化し、一覧をアクティブにしてキー入力を受けられるようにする。
-// 前面化は既存の forceForeground を使う。（クリック直後でも確実に権限を得るため）
 static void enterListInputMode(HWND hWnd) {
     SetWindowLongPtrW(hWnd, GWL_EXSTYLE, GetWindowLongPtrW(hWnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
     g_listInputMode = true;
+    g_listKeepOpen  = false;
     updateListNavHotkeys();  // 入力欄のキー（Enter・上下）を奪わないよう、キー操作のホットキーを外す
-    forceForeground(hWnd);
+    SetForegroundWindow(hWnd);
 }
 
 // 入力モードを抜ける（非アクティブ化・一覧の非表示時）
@@ -6419,9 +6412,11 @@ static void selectFirstListTarget() {
 // 一覧の行を開く（行の左クリックと、ホット行での Enter の共通経路）
 // チケット行はブラウザで開いて既読化し、フッタ・0 件行はクエリ画面を開く。
 // keepOpen（Ctrl 押下中）でなければ一覧を閉じる。（複数のチケットを続けて開くため Ctrl 押下中は残す。フッタ・0 件行も同じ）
+// Ctrl+Enter で残した一覧は、カーソルが離れていても閉じない。（ブラウザが前面に出て入力モードを抜けるため。g_listKeepOpen）
 static void openListRow(int layoutIndex, bool keepOpen) {
     if (layoutIndex < 0 || layoutIndex >= static_cast<int>(g_listLayout.size())) return;
     const auto& row = g_listLayout[static_cast<size_t>(layoutIndex)];
+    if (keepOpen) g_listKeepOpen = true;
     if (row.kind == ListRowKind::Issue && row.index < g_issueItems.size()) {
         // 参照はメッセージポンプ越しに持ち越さない。ShellExecuteW は
         // 内部でポンプを回し得るため、実行中に g_issueItems が差し替わると
@@ -6652,6 +6647,7 @@ static LRESULT CALLBACK listWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     if (msg == WM_LBUTTONUP) {
         // Ctrl 押下中のクリックは一覧を閉じない。（openListRow を参照）
         openListRow(listRowHitTest(static_cast<short>(HIWORD(lParam))), (wParam & MK_CONTROL) != 0);
+        g_listKeepOpen = false;
         return 0;
     }
     if (msg == WM_RBUTTONUP) {
@@ -7208,6 +7204,7 @@ static void hideListPopup(HWND trayWnd) {
     updateListNavHotkeys();  // 非表示になったため、キー操作のホットキーも外れる
     g_listKeySelected = false;
     g_listKeyboardOpened = false;
+    g_listKeepOpen = false;
     g_searchActive = false;
     if (g_searchEdit) {
         ShowWindow(g_searchEdit, SW_HIDE);
@@ -7321,6 +7318,7 @@ static POINT trayListAnchor(HWND trayWnd) {
 // 表示中なら閉じる。非表示ならトレイアイコンの位置に開き、検索欄へ入力できる状態にする。（Ctrl+F と同じ openListSearch）
 // 無効モードへの遷移時は enterDisabledMode が登録を解除するため、isDisabled の判定は解除前に届いた分への備えだ。
 // 検索欄で入力モードに入るため、カーソルが一覧から離れていても閉じず、他アプリへ切り替えると離脱監視が閉じる。
+// （Ctrl+Enter でチケットを開いたときは、ブラウザへ切り替わっても残す。openListRow）
 // 検索を解除しても一覧はアクティブのまま残る。（g_listKeyboardOpened）
 // 無効モード中と、行メニュー・終了の確認ダイアログ・トレイの右クリックメニューの表示中は何もしない。
 // （右クリックメニューは一覧を閉じて g_popupShowing を立てたままモーダルループに入る。ここで一覧を開くと、
@@ -7529,8 +7527,8 @@ static void setClipboardText(HWND owner, const std::wstring& text, const std::st
 // ダイアログとの受け渡し（WM_INITDIALOG の lParam で渡し、[終了] でコメントを書き戻す）
 struct CloseIssueDialogData {
     int          issueId;
-    std::wstring notes;              // [終了] 時のコメント欄の内容（未 trim）
-    bool         notesEmpty = true;  // 直前の EN_CHANGE 時点でコメント欄が空だったか（案内文の出し入れの判定用）
+    std::wstring notes;              // コメント欄の初期値。[終了] 時に入力内容へ書き換える（未 trim）
+    bool         notesEmpty = true;  // コメント欄が空だったか（表示時と EN_CHANGE で更新。案内文の出し入れの判定用）
 };
 
 // コメント欄の未入力時の案内文（件名欄のキューバナーと同じく、空の間だけ灰色で表示する）
@@ -7591,6 +7589,9 @@ static INT_PTR CALLBACK closeIssueDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
         SetWindowTextW(hDlg, (L"#" + std::to_wstring(data->issueId) + L" を終了").c_str());
         HWND edit = GetDlgItem(hDlg, IDC_CLOSE_NOTES);
         SendMessageW(edit, EM_LIMITTEXT, REG_DESC_MAX_CHARS, 0);
+        SetWindowTextW(edit, data->notes.c_str());
+        SendMessageW(edit, EM_SETSEL, data->notes.size(), data->notes.size());
+        data->notesEmpty = data->notes.empty();
         if (!SetWindowSubclass(edit, regDescSubclassProc, REG_DESC_SUBCLASS_ID, 0))
             writeLog("close dialog: SetWindowSubclass failed");  // Ctrl+Enter・Esc が効かないだけでボタンは使える
         if (!SetWindowSubclass(edit, cueBannerSubclassProc, CUE_BANNER_SUBCLASS_ID,
@@ -7628,13 +7629,13 @@ static INT_PTR CALLBACK closeIssueDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
 }
 
 // 終了ダイアログを表示する（メインスレッド。モーダル）
-// [終了] なら true を返し、notes にコメント欄の内容を入れる。キャンセル・表示失敗は false。
+// notes はコメント欄の初期値。[終了] なら true を返し、notes をコメント欄の内容に書き換える。キャンセル・表示失敗は false。
 // 所有者は前面化済みのトレイウィンドウ。（呼び出し側が閉じた後のフォアグラウンドを元の窓へ戻す）
 // 表示中は一覧を無効化して操作させない。DialogBoxParamW が無効化するのは所有者だけで、
 // TOPMOST の一覧は裏でクリックでき、行メニューの入れ子・登録欄の入力（モーダルループ中は
 // メインループの IsDialogMessageW を通らず Tab・Enter・Esc が効かない）を許してしまうため。
 static bool showCloseIssueDialog(int issueId, std::wstring& notes) {
-    CloseIssueDialogData data{ issueId, {} };
+    CloseIssueDialogData data{ issueId, notes };
     if (g_listWnd) EnableWindow(g_listWnd, FALSE);
     const INT_PTR r = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CLOSE_ISSUE),
                                       g_hWnd, closeIssueDlgProc, reinterpret_cast<LPARAM>(&data));
@@ -7769,7 +7770,7 @@ static void showRowContextMenu(int issueId, POINT screenPt) {
     const HWND prevFocus = GetFocus();  // 入力モード中なら、閉じた後に戻す入力欄
     g_rowMenuOpen = true;
     updateListNavHotkeys();  // メニューの上下キー・Enter とコメント欄の Enter を奪わないよう外す
-    forceForeground(g_hWnd);
+    SetForegroundWindow(g_hWnd);
     const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
                                                       screenPt.x, screenPt.y, 0, g_hWnd, nullptr));
     PostMessage(g_hWnd, WM_NULL, 0, 0);  // 通知領域のメニューの定石（showTrayContextMenu と同じ）
@@ -7810,8 +7811,10 @@ static void showRowContextMenu(int issueId, POINT screenPt) {
         // 取り消しにくい操作のため終了だけ確認する。（優先度・期日は選び直せるため確認しない）
         // 確認はコメント入力を兼ねたダイアログで行い、コメントは notes として同じ PUT で送る。
         // 閉じた後のフォアグラウンドは自スレッドに残り、下の返却処理が元の窓へ戻す。
-        std::wstring notes;
+        const auto unsent = g_unsentCloseNotes.find(issueId);
+        std::wstring notes = unsent != g_unsentCloseNotes.end() ? unsent->second : std::wstring{};
         if (showCloseIssueDialog(issueId, notes)) {
+            g_unsentCloseNotes[issueId] = notes;
             startIssueUpdate(issueId, buildIssueCloseBody(closeStatusId, notes), closeStatusId,
                              !trimText(notes).empty());
         }
@@ -7829,7 +7832,7 @@ static void showRowContextMenu(int issueId, POINT screenPt) {
     HWND fg = GetForegroundWindow();
     if (fg && GetWindowThreadProcessId(fg, nullptr) == GetCurrentThreadId()) {
         if (g_listInputMode && g_listWnd) {
-            forceForeground(g_listWnd);
+            SetForegroundWindow(g_listWnd);
             // 元の入力欄へ戻す。（メニュー中に隠れたか無効になった欄には戻さず、WM_SETFOCUS の渡し先に任せる）
             if (prevFocus && IsChild(g_listWnd, prevFocus)
                 && IsWindowVisible(prevFocus) && IsWindowEnabled(prevFocus))
@@ -8037,7 +8040,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 g_listOutsideTicks = 0;
                 return 0;
             }
-            // 表示中：アイコンとポップアップの両方から離れた状態が連続したら閉じる。
+            // 表示中：アイコンとポップアップの両方から離れた状態が連続したら閉じる。（g_listKeepOpen の間は除く）
             // アイコン上の判定は多層防御とする。OS のホバー状態（g_iconHovered。高 DPI でも
             // 正しい）と、アイコン矩形との突き合わせ（100% 環境と旧方式フォールバックで正しい）
             // のどちらかが成立すればアイコン上とみなす。片方の弱点をもう片方が補う。
@@ -8052,8 +8055,9 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             GetWindowRect(g_listWnd, &wnd);
             if (onIcon || PtInRect(&wnd, pt)) {
                 g_listOutsideTicks = 0;
+                g_listKeepOpen = false;
             }
-            else if (++g_listOutsideTicks >= LIST_LEAVE_TICKS) {
+            else if (!g_listKeepOpen && ++g_listOutsideTicks >= LIST_LEAVE_TICKS) {
                 hideListPopup(hWnd);
             }
         }
@@ -8071,7 +8075,7 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         enterDisabledMode(hWnd, static_cast<DisabledReason>(wParam), g_currentConfig, g_exeDir);
         return 0;
     }
-    // ポーリング成功後の組み直し依頼（閉じている一覧は次に開いた時点で組み立てるため何もしない）
+    // ポーリングスレッドからの組み直し依頼（閉じている一覧は次に開いた時点で組み立てるため何もしない）
     if (msg == WM_LIST_REFRESH) {
         if (isListPopupVisible()) showListPopup(hWnd, true);
         return 0;
@@ -8096,9 +8100,11 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             SetFocus(g_regEdit);  // 送信中の無効化で失ったフォーカスを戻す
         return 0;
     }
-    // 行メニューからの更新の完了通知（成功か、終了できなくてもコメントが記録された場合に、即時ポーリングで一覧へ反映する）
+    // 行メニューからの更新の完了通知（変更がサーバーに残り得る場合に、即時ポーリングで一覧へ反映する。
+    // 終了の要求が受理されたチケットは、再入力用に残したコメントを消す）
     if (msg == WM_ISSUE_UPDATE_DONE) {
         g_issueUpdateBusy = false;
+        g_unsentCloseNotes.erase(static_cast<int>(lParam));
         if (wParam) g_reflectPoll.store(true);
         return 0;
     }
@@ -8914,6 +8920,8 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 std::lock_guard<std::mutex> lk(g_mtx);
                 g_issues = issues;
             }
+            const bool firstFetch = (lastTick == 0);
+            if (firstFetch && g_hWnd) PostMessage(g_hWnd, WM_LIST_REFRESH, 0, 0);
             resolveUpdaters(cfg, issues, prevState, session.userNames);
             if (g_shutdownRequested) break;  // resolveUpdaters は HTTP を伴うため中断を確認する
 

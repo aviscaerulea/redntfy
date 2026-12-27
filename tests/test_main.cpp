@@ -546,6 +546,8 @@ static void testTruncateText() {
     // サロゲートペア（😀 = 2 コードユニット）の途中で切らない
     std::wstring s = L"ab\U0001F600cd";  // a b 😀(2) c d = 6 units
     CHECK_WSTR(truncateText(s, 3), L"ab…");     // 上位サロゲート終わりは 1 つ手前で切る
+    CHECK_WSTR(truncateText(L"\U0001F600 ", 1, false), L"\U0001F600");  // 先頭のペアは上限 1 でも残す
+    CHECK_WSTR(truncateText(L"\U0001F600", 1), L"\U0001F600");          // 残した結果が全文なら「…」を付けない
     CHECK_WSTR(truncateText(s, 4), L"ab\U0001F600…");
 }
 
