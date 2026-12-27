@@ -59,11 +59,12 @@ scoop install redntfy
 
 #### アンインストール
 
-アンインストールしても、以下の 3 つが残ります。不要であれば手動で削除してください。
+アンインストールしても、以下が残ります。不要であれば手動で削除してください。
 
 - データフォルダ `%LOCALAPPDATA%\redntfy`
 - 設定のレジストリキー `HKEY_CURRENT_USER\SOFTWARE\redntfy`
 - スタートメニューのショートカット `redntfy.lnk`
+- Scoop でインストールした場合は、API アクセスキーを含む設定フォルダ `%USERPROFILE%\scoop\persist\redntfy`
 
 Windows へのスタートアップ登録は、アンインストールの前にトレイメニューで解除してください。
 
