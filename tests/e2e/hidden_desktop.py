@@ -4,6 +4,7 @@
 使い方：python hidden_desktop.py <python の引数>...
 起動した Python と、そこから起動するプロセスの窓は、利用者のデスクトップに出ず、前面も奪わない。
 標準出力と標準エラー出力は引き継ぎ、終了コードは起動した Python のものを返す。
+途中で止めたときも、起動した Python と、そこから起動したプロセスを残さない。
 """
 
 import ctypes
@@ -19,6 +20,8 @@ GENERIC_ALL = 0x10000000
 STARTF_USESTDHANDLES = 0x00000100
 INFINITE = 0xFFFFFFFF
 UOI_NAME = 2
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -60,6 +63,27 @@ class ProcessInformation(ctypes.Structure):
     ]
 
 
+class JobLimits(ctypes.Structure):
+    """Win32 の JOBOBJECT_EXTENDED_LIMIT_INFORMATION"""
+
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+        ("IoInfo", ctypes.c_uint64 * 6),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
 for function, result, arguments in (
     (
         user32.CreateDesktopW,
@@ -88,6 +112,14 @@ for function, result, arguments in (
             ctypes.POINTER(ProcessInformation),
         ],
     ),
+    (kernel32.CreateJobObjectW, wintypes.HANDLE, [ctypes.c_void_p, wintypes.LPCWSTR]),
+    (
+        kernel32.SetInformationJobObject,
+        wintypes.BOOL,
+        [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD],
+    ),
+    (kernel32.AssignProcessToJobObject, wintypes.BOOL, [wintypes.HANDLE, wintypes.HANDLE]),
+    (kernel32.GetCurrentProcess, wintypes.HANDLE, []),
     (kernel32.WaitForSingleObject, wintypes.DWORD, [wintypes.HANDLE, wintypes.DWORD]),
     (kernel32.GetExitCodeProcess, wintypes.BOOL, [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]),
 ):
@@ -106,6 +138,7 @@ def is_hidden() -> bool:
 
 def run(arguments: list[str]) -> int:
     """Python を専用のデスクトップで起動し、終了を待って終了コードを返す"""
+    _end_children_with_this_process()
     desktop = f"{NAME_PREFIX}{os.getpid()}"
     if not user32.CreateDesktopW(desktop, None, None, 0, GENERIC_ALL, None):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -121,6 +154,20 @@ def run(arguments: list[str]) -> int:
     exit_code = wintypes.DWORD()
     kernel32.GetExitCodeProcess(process.hProcess, ctypes.byref(exit_code))
     return exit_code.value
+
+
+def _end_children_with_this_process() -> None:
+    """これから起動するプロセスを、このプロセスの終了と同時に終わらせる設定"""
+    job = kernel32.CreateJobObjectW(None, None)
+    limits = JobLimits(LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    if not (
+        job
+        and kernel32.SetInformationJobObject(
+            job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+        )
+        and kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess())
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _inheritable(descriptor: int) -> int:
