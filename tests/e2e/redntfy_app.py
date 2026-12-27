@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 from fake_redmine import API_KEY
 
-EXE = Path(__file__).resolve().parents[2] / "out" / "e2e" / "redntfy.exe"
+EXE = Path(__file__).resolve().parents[2] / os.environ.get("REDNTFY_E2E_DIR", "out/e2e") / "redntfy.exe"
 
 # src/main.cpp の instanceName が --test-dir の起動で付ける名前
 WINDOW_CLASS = "redntfy_tray_test"

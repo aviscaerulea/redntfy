@@ -63,7 +63,7 @@ tasks:
     cmds:
       - mkdir -p "{{.OUT_DIR}}/e2e"
       - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}/e2e"
-      - uv run --no-project --python 3.12 python -m unittest discover -c -s tests/e2e
+      - REDNTFY_E2E_DIR="{{.OUT_DIR}}/e2e" uv run --no-project --python 3.12 python -m unittest discover -c -s tests/e2e
 
   rebuild:
     desc: 実行中のバイナリを停止し、クリーンビルドして再起動する
