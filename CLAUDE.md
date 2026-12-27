@@ -91,6 +91,8 @@ src/main.cpp の該当関数のコメントにある。
 - スレッド構成：メイン（メッセージループ・トレイ UI）／`pollThreadFunc`（HTTP・Toast・音・状態保存）／`soundThread`（WASAPI 再生）／`checkForUpdates`（起動時 1 回）／`registerIssueThreadFunc`・`issueUpdateThreadFunc`（送信 1 回ごとに起動）  
   ワーカースレッドはシャットダウン時に join する。COM はワーカースレッドが各自 MTA で、メインスレッドが STA で初期化する。（`ShellExecuteW` と `IShellLink` が STA を要求するため。Toast と JSON の WinRT 呼び出しは STA でも動く）
   終了処理は `wmain` の `teardown` に集約し、正常終了と例外終了で同じ順序を踏む。（順序の理由は同所のコメント）
+  ログオフとシャットダウンでは `teardown` まで進む保証がないため、`WM_ENDSESSION` の処理の中でミュートの解除を待つ。
+  `soundThread` は `g_ducking` を立ててから `g_shutdownRequested` を見る。（逆順にすると、待ちが終わった後にミュートを始めうる）
 
 - 共有状態は `g_mtx`（`g_issues`・`g_pins`・`g_unreadIds`・`g_openedSinceFetch`・`g_hiddenIds`・`g_priorities`・`g_priorityPositions`・`g_latestVersion`・`g_registerProject`・`g_personalProjectName`）と atomic（`g_myUserId`・`g_assignedToMeOnly` など）で保護する  
   `g_currentConfig` は起動時に 1 回設定した後は不変で、ロックなしで読み取る。

@@ -679,6 +679,7 @@ static std::wstring        g_latestVersion;   // g_mtx で保護
 // 触るため並行アクセスがなく、ミューテックス保護は不要。新たな呼び出し箇所を追加する
 // 場合はこの排他条件が保たれることを確認すること。
 static HANDLE g_soundThread = nullptr;
+static std::atomic<bool> g_ducking { false };
 
 // exe ディレクトリパス（wmain 起動時に確定し、WndProc スレッドからも参照する）
 // 設定ファイル・通知音の置き場。
@@ -3565,12 +3566,16 @@ static DWORD WINAPI soundThread(LPVOID param) {
     bool comOk = (hr == S_OK || hr == S_FALSE);
 
     if (comOk) {
-        auto muted = duckAudioSessions(ctx->cfg.duckTargets);
-        playWavToWasapi(ctx->cfg);
-        if (!muted.empty()) {
-            unduckAudioSessions(muted);
-            writeLog("unduckAudioSessions: restored");
+        g_ducking.store(true);
+        if (!g_shutdownRequested) {
+            auto muted = duckAudioSessions(ctx->cfg.duckTargets);
+            playWavToWasapi(ctx->cfg);
+            if (!muted.empty()) {
+                unduckAudioSessions(muted);
+                writeLog("unduckAudioSessions: restored");
+            }
         }
+        g_ducking.store(false);
     }
     else {
         writeLog("soundThread: CoInitializeEx failed");
@@ -8128,6 +8133,13 @@ static LRESULT CALLBACK trayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
     }
     if (msg == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    // ログオフ・シャットダウン。本処理から戻ると OS がいつでもプロセスを終えるため、ここでミュートの解除を待つ。
+    if (msg == WM_ENDSESSION && wParam) {
+        g_shutdownRequested = true;
+        for (int i = 0; i < 30 && g_ducking.load(); ++i) Sleep(100);
         PostQuitMessage(0);
         return 0;
     }
