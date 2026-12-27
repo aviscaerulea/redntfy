@@ -59,7 +59,7 @@ tasks:
       - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}" -Test && "{{.OUT_DIR}}/redntfy_test.exe"
 
   test-e2e:
-    desc: 通しテスト専用の exe をビルドし、偽の Redmine サーバーにつないで実行（常用中のアプリは止めない）
+    desc: 通しテスト専用の exe をビルドし、偽の Redmine サーバーにつないで操作と撮影（常用中のアプリは止めない）
     cmds:
       - mkdir -p "{{.OUT_DIR}}/e2e"
       - pwsh -NonInteractive -File build.ps1 -Version {{.VERSION}} -OutDir "{{.OUT_DIR}}/e2e"

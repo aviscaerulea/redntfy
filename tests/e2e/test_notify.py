@@ -6,10 +6,9 @@
 
 import json
 import stat
-import tempfile
 import unittest
-from pathlib import Path
 
+from app_test_case import AppTestCase
 from fake_redmine import (
     ME,
     MY_GROUP,
@@ -17,47 +16,14 @@ from fake_redmine import (
     SUZUKI,
     TRACKER_WITHOUT_VERSION,
     YAMADA,
-    FakeRedmine,
 )
-from redntfy_app import (
-    IDM_ASSIGNED_TO_ME,
-    IDM_EXCLUDE_NO_VERSION,
-    IDM_MUTE_OWN_CHANGES,
-    RedntfyApp,
-    Toast,
-)
+from redntfy_app import IDM_ASSIGNED_TO_ME, IDM_EXCLUDE_NO_VERSION, IDM_MUTE_OWN_CHANGES, Toast
 
 NO_UPDATES = "新しい更新はありません"
 
 
-class NotifyTestCase(unittest.TestCase):
-    """1 時間前に起票されたチケット #100 が保存クエリ 1 にある状態から始める"""
-
-    def setUp(self) -> None:
-        """偽サーバーと、起動前の redntfy の用意"""
-        directory = tempfile.TemporaryDirectory(prefix="redntfy-e2e-")
-        self.addCleanup(directory.cleanup)
-        self.redmine = FakeRedmine()
-        self.addCleanup(self.redmine.close)
-        self.app = RedntfyApp(Path(directory.name), self.redmine.url)
-        self.addCleanup(self.app.reset_registry)
-        self.addCleanup(self._finish)
-        self.redmine.add_issue(100, old=True)
-
-    def _finish(self) -> None:
-        """redntfy の終了と、想定外の要求がないことの確認"""
-        self.app.stop()
-        self.assertEqual(self.redmine.unexpected, [])
-
-    def start_quietly(self) -> None:
-        """起動し、最初の取得で何も通知しないことを確かめる"""
-        self.assertEqual(self.app.start(), [])
-
-    def update_now(self) -> Toast:
-        """「今すぐ更新」を選び、出た Toast 1 通を返す"""
-        toasts = self.app.update_now()
-        self.assertEqual(len(toasts), 1, toasts)
-        return toasts[0]
+class NotifyTestCase(AppTestCase):
+    """通知の有無と内容の検査"""
 
     def assert_notified(self, issue_id: int, body: str) -> None:
         """「今すぐ更新」で、指定のチケット 1 件だけを通知することを確かめる"""

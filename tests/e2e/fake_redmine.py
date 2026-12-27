@@ -19,8 +19,22 @@ MY_GROUP = 10
 
 TRACKER_WITH_VERSION = 1
 TRACKER_WITHOUT_VERSION = 2
+TRACKER_BUG = 3
+TRACKERS = {TRACKER_WITH_VERSION: "機能", TRACKER_WITHOUT_VERSION: "調査", TRACKER_BUG: "バグ"}
 PROJECT_WITH_VERSION = 1
 PROJECT_WITHOUT_VERSION = 2
+PERSONAL_PROJECT = 3
+
+NORMAL = 2
+HIGH = 3
+URGENT = 4
+IMMEDIATE = 5
+PRIORITIES = {1: "低め", NORMAL: "通常", HIGH: "高め", URGENT: "急いで", IMMEDIATE: "今すぐ"}
+
+CLOSED = 5
+STATUSES = {1: "新規", CLOSED: "終了"}
+
+GATEWAY_ERRORS = (502, 504)
 
 
 def user_name(user_id: int) -> str:
@@ -33,6 +47,9 @@ class FakeRedmine:
 
     failing に入れたパスの正規表現に一致する要求には、値のステータスを返す。
     after_list に入れた処理は、次にチケット一覧を返した直後に 1 回だけ実行する。
+    details_open を clear すると、set するまでチケット 1 件の取得への応答を止める。
+    受けた登録と更新は writes に残す。write_status を入れると、登録と更新にそのステータスを返す。
+    write_status が 502 か 504 なら、登録と更新をデータに反映してから返す（応答だけが失われた状態）。
     unexpected には、対応していない要求と API キーの違う要求を残す。
     """
 
@@ -42,6 +59,11 @@ class FakeRedmine:
         self.failing: dict[str, int] = {}
         self.after_list: Callable[[], None] | None = None
         self.reports_version_fields = True
+        self.has_personal_project = False
+        self.details_open = threading.Event()
+        self.details_open.set()
+        self.writes: list[tuple[str, str, dict]] = []
+        self.write_status: int | None = None
         self.unexpected: list[str] = []
         self._lock = threading.RLock()
         self._change_time = datetime.now(UTC) + timedelta(minutes=1)
@@ -56,6 +78,7 @@ class FakeRedmine:
 
     def close(self) -> None:
         """サーバーを止める"""
+        self.details_open.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
@@ -70,19 +93,27 @@ class FakeRedmine:
         queries: tuple[int, ...] = (1,),
         project: int = PROJECT_WITH_VERSION,
         tracker: int = TRACKER_WITH_VERSION,
+        priority: int = NORMAL,
         due_date: str | None = None,
         version: bool = False,
         old: bool = False,
+        days_ago: int | None = None,
     ) -> None:
-        """チケットを起票する（old なら 1 時間前、それ以外は今回の変更の時刻）"""
+        """チケットを起票する
+
+        起票の時刻は、days_ago があればその日数だけ前、old なら 1 時間前、それ以外は今回の変更の時刻とする。
+        """
         with self._lock:
-            now = self._old_time() if old else self._next_time()
+            if days_ago is not None:
+                now = self._format(datetime.now(UTC) - timedelta(days=days_ago))
+            else:
+                now = self._old_time() if old else self._next_time()
             self.issues[issue_id] = {
                 "id": issue_id,
                 "project": {"id": project, "name": f"プロジェクト {project}"},
-                "tracker": {"id": tracker, "name": f"トラッカー {tracker}"},
-                "status": {"id": 1, "name": "新規", "is_closed": False},
-                "priority": {"id": 1, "name": "通常"},
+                "tracker": {"id": tracker, "name": TRACKERS[tracker]},
+                "status": self._status(1),
+                "priority": {"id": priority, "name": PRIORITIES[priority]},
                 "author": {"id": author, "name": user_name(author)},
                 "assigned_to": {"id": assigned_to, "name": "担当"},
                 "subject": subject or f"件名 {issue_id}",
@@ -130,6 +161,11 @@ class FakeRedmine:
                 }
             )
 
+    @staticmethod
+    def _status(status_id: int) -> dict:
+        """チケットのステータス"""
+        return {"id": status_id, "name": STATUSES[status_id], "is_closed": status_id == CLOSED}
+
     def enter_query(self, issue_id: int, query_id: int) -> None:
         """チケットを更新せずに保存クエリへ入れる"""
         with self._lock:
@@ -176,16 +212,54 @@ class FakeRedmine:
         if path == "/groups.json":
             return 403, {}
         if path == "/projects/e2e-user.json":
-            return 404, {}
+            project = {"id": PERSONAL_PROJECT, "name": "個人用", "identifier": "e2e-user"}
+            return (200, {"project": project}) if self.has_personal_project else (404, {})
         if m := re.fullmatch(r"/projects/(\d+)/versions\.json", path):
             status = "open" if int(m[1]) == PROJECT_WITH_VERSION else "closed"
             return 200, {"versions": [{"id": 1, "name": "v1", "status": status}]}
         if path == "/trackers.json":
             return 200, {"trackers": self._trackers()}
         if path == "/enumerations/issue_priorities.json":
-            return 200, {"issue_priorities": [{"id": 1, "name": "通常", "is_default": True}]}
+            priorities = [{"id": i, "name": name, "is_default": i == NORMAL} for i, name in PRIORITIES.items()]
+            return 200, {"issue_priorities": priorities}
         self.unexpected.append(path)
         return 404, {}
+
+    def _respond_to_write(self, method: str, path: str, body: dict) -> tuple[int, dict]:
+        """登録か更新の要求 1 件への応答（ステータスと本文）"""
+        self.writes.append((method, path, body))
+        if self.write_status and self.write_status not in GATEWAY_ERRORS:
+            return self.write_status, {}
+        fields = body["issue"]
+        if (method, path) == ("POST", "/issues.json"):
+            issue_id = max(self.issues, default=0) + 1
+            self.add_issue(
+                issue_id,
+                subject=fields["subject"],
+                author=ME,
+                project=PERSONAL_PROJECT,
+                priority=fields["priority_id"],
+                due_date=fields["due_date"],
+            )
+            return self.write_status or 201, {"issue": self.issues[issue_id]}
+        if method == "PUT" and (m := re.fullmatch(r"/issues/(\d+)\.json", path)):
+            self._apply(int(m[1]), fields)
+            return self.write_status or 204, {}
+        self.unexpected.append(f"{method} {path}")
+        return 404, {}
+
+    def _apply(self, issue_id: int, fields: dict) -> None:
+        """自分によるチケットの更新"""
+        issue = self.issues[issue_id]
+        for name, value in fields.items():
+            if name == "priority_id":
+                issue["priority"] = {"id": value, "name": PRIORITIES[value]}
+            elif name == "status_id":
+                issue["status"] = self._status(value)
+            elif name == "due_date":
+                issue["due_date"] = value
+        attr = next((name for name in fields if name != "notes"), None)
+        self.update_issue(issue_id, ME, note=fields.get("notes", ""), attr=attr)
 
     def _issue_page(self, query: dict[str, list[str]]) -> dict:
         """チケット一覧の 1 ページ"""
@@ -206,6 +280,7 @@ class FakeRedmine:
         trackers = [
             {"id": TRACKER_WITH_VERSION, "enabled_standard_fields": ["assigned_to_id", "fixed_version_id"]},
             {"id": TRACKER_WITHOUT_VERSION, "enabled_standard_fields": ["assigned_to_id"]},
+            {"id": TRACKER_BUG, "enabled_standard_fields": ["assigned_to_id"]},
         ]
         if self.reports_version_fields:
             return trackers
@@ -216,38 +291,45 @@ class FakeRedmine:
         redmine = self
 
         class Handler(BaseHTTPRequestHandler):
-            """GET に応答し、書き込みの要求は記録して拒むハンドラー"""
+            """要求を記録と照合し、JSON で応答するハンドラー"""
 
             def do_GET(self) -> None:
-                """要求を記録と照合し、JSON で応答する"""
+                """取得への応答"""
                 url = urlsplit(self.path)
-                if self.headers["X-Redmine-API-Key"] != API_KEY:
-                    redmine.unexpected.append(f"{url.path}：API キーが違う")
-                with redmine._lock:
-                    try:
-                        status, body = redmine._respond(url.path, parse_qs(url.query))
-                    except Exception:
-                        redmine.unexpected.append(self.path)
-                        status, body = 500, {}
-                    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                if re.fullmatch(r"/issues/\d+\.json", url.path):
+                    redmine.details_open.wait()
+                self._answer(url.path, lambda: redmine._respond(url.path, parse_qs(url.query)))
 
             def do_POST(self) -> None:
-                """登録の要求を記録して拒む"""
-                self._reject_write()
+                """登録への応答"""
+                self._answer_write()
 
             def do_PUT(self) -> None:
-                """更新の要求を記録して拒む"""
-                self._reject_write()
+                """更新への応答"""
+                self._answer_write()
 
-            def _reject_write(self) -> None:
-                """対応していない書き込みの記録と 501 の応答"""
-                redmine.unexpected.append(f"{self.command} {self.path}")
-                self.send_error(501)
+            def _answer_write(self) -> None:
+                """登録と更新への応答"""
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self._answer(self.path, lambda: redmine._respond_to_write(self.command, self.path, body))
+
+            def _answer(self, path: str, respond: Callable[[], tuple[int, dict]]) -> None:
+                """API キーの照合と、JSON の応答"""
+                with redmine._lock:
+                    if self.headers["X-Redmine-API-Key"] != API_KEY:
+                        redmine.unexpected.append(f"{path}：API キーが違う")
+                    try:
+                        status, body = respond()
+                    except Exception as error:
+                        redmine.unexpected.append(f"{self.command} {self.path}：{error!r}")
+                        status, body = 500, {}
+                    payload = b"" if status == 204 else json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                if status != 204:
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
 
             def log_message(self, format: str, *args: object) -> None:
                 """標準エラー出力へのアクセスログの抑止"""
