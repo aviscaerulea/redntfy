@@ -25,6 +25,7 @@ from fake_redmine import (
 from redntfy_app import (
     EXE,
     HOTKEY_DOWN,
+    HOTKEY_ENTER,
     HOTKEY_ESC,
     HOTKEY_SEARCH,
     HOTKEY_TOGGLE,
@@ -37,6 +38,7 @@ from redntfy_app import (
     IDC_REGISTER_PRIORITY,
     IDC_REGISTER_SUBJECT,
     IDC_SEARCH,
+    IDM_UPDATE_NOW,
 )
 from window import Window, wait_until
 
@@ -208,6 +210,76 @@ class ListTest(UiTestCase):
                 self.app.open_tray_menu().choose("並び順", label)
                 self.app.click_tray_icon()
                 self.assertEqual(self.app.listed_issues(), expected)
+
+
+class OpenIssueTest(UiTestCase):
+    """チケットをブラウザで開く操作"""
+
+    def setUp(self) -> None:
+        """#100 と #101 のある一覧を開いた状態の用意"""
+        super().setUp()
+        self.redmine.add_issue(101, days_ago=1)
+        self.start_quietly()
+        self.list = self.app.open_list()
+
+    def issue_url(self, issue_id: int) -> str:
+        """チケットの URL"""
+        return f"{self.redmine.url}/issues/{issue_id}"
+
+    def test_click(self) -> None:
+        self.list.click_at(self.app.row_position(101))
+        self.assertEqual(self.app.wait_opened(1), [self.issue_url(101)])
+        wait_until("一覧が閉じること", lambda: not self.list.visible)
+
+    def test_enter(self) -> None:
+        self.app.press_hotkey(HOTKEY_DOWN)
+        self.app.press_hotkey(HOTKEY_ENTER)
+        self.assertEqual(self.app.opened_urls, [self.issue_url(100)])
+        self.assertFalse(self.list.visible)
+
+    def test_footer(self) -> None:
+        self.list.click_at(self.list.size[1] - 8)
+        self.assertEqual(self.app.wait_opened(1), [f"{self.redmine.url}/issues?query_id=1"])
+
+    def test_LST_2_ctrl_enter_keeps_list(self) -> None:
+        self._open_and_keep_list()
+        self.app.pass_leave_time()
+        self.assertTrue(self.list.visible)
+        self.app.press_hotkey(HOTKEY_DOWN)
+        self.app.open_selected_and_leave_icon()
+        self.assertEqual(self.app.wait_opened(2), [self.issue_url(100), self.issue_url(101)])
+
+    def test_LST_4_esc_closes_kept_list(self) -> None:
+        self._open_and_keep_list()
+        self.app.press_hotkey(HOTKEY_ESC)
+        self.assertFalse(self.list.visible)
+
+    def test_LST_4_toggle_hotkey_closes_kept_list(self) -> None:
+        self._open_and_keep_list()
+        self.app.press_hotkey(HOTKEY_TOGGLE)
+        self.assertFalse(self.list.visible)
+
+    def test_TST_7_opened_during_fetch_stays_read(self) -> None:
+        for issue_id in (100, 101):
+            self.redmine.update_issue(issue_id, SUZUKI, note="確認した")
+        self.redmine.details_requested.clear()
+        self.redmine.details_open.clear()
+        self.app.choose(IDM_UPDATE_NOW)
+        wait_until("更新者の取得", self.redmine.details_requested.is_set)
+        self.app.press_hotkey(HOTKEY_DOWN)
+        self.app.press_hotkey(HOTKEY_ENTER)
+        self.assertEqual(self.app.opened_urls, [self.issue_url(100)])
+        self.redmine.details_open.set()
+        (toast,) = self.app.wait_toasts(1)
+        self.assertEqual(toast.title, "チケットが 2 件更新されました")
+        self.app.click_tray_icon()
+        self.screenshot(self.app.find_list(), "list-unread", "#100 は太字でない", "#101 は太字")
+
+    def _open_and_keep_list(self) -> None:
+        """先頭の #100 を Ctrl+Enter で開き、カーソルがアイコンからも離れた状態の用意"""
+        self.app.press_hotkey(HOTKEY_DOWN)
+        self.app.open_selected_and_leave_icon()
+        self.assertEqual(self.app.wait_opened(1), [self.issue_url(100)])
 
 
 class TrayMenuTest(UiTestCase):

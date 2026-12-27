@@ -25,17 +25,25 @@ LIST_CLASS = "redntfy_list"
 
 WM_CONTEXTMENU = 0x007B
 WM_COMMAND = 0x0111
+WM_TIMER = 0x0113
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
 WM_HOTKEY = 0x0312
 WM_TRAYICON = 0x0401
 NIN_POPUPOPEN = 0x0406
+NIN_POPUPCLOSE = 0x0407
 
 # src/main.cpp のホットキーの ID
 HOTKEY_SEARCH = 1
 HOTKEY_DOWN = 3
+HOTKEY_ENTER = 4
+HOTKEY_CTRL_ENTER = 5
 HOTKEY_ESC = 6
 HOTKEY_TOGGLE = 7
+
+# src/main.cpp の、一覧からカーソルが離れたかを調べるタイマーの ID と、離れてから閉じるまでに十分な回数
+TIMER_LIST_WATCH = 2
+LIST_WATCH_TICKS = 10
 
 # src/main.cpp の一覧のコントロール ID と、src/resource.h の終了ダイアログのコントロール ID
 IDC_REGISTER = 1
@@ -202,6 +210,32 @@ enabled = false
         self._window.post(WM_TRAYICON, 0, WM_LBUTTONUP)
         self._wait("一覧の開閉", lambda: (self.find_list() is not None) != was_open)
 
+    @property
+    def opened_urls(self) -> list[str]:
+        """ブラウザで開くはずだった URL（古い順）"""
+        try:
+            return (self.directory / "urls.log").read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+
+    def wait_opened(self, count: int) -> list[str]:
+        """count 件の URL を開くのを待って、開いた URL をすべて返す"""
+        self._wait(f"{count} 件の URL", lambda: len(self.opened_urls) >= count)
+        return self.opened_urls
+
+    def open_selected_and_leave_icon(self) -> None:
+        """トレイアイコンからカーソルを離した直後に、選択中の行で Ctrl+Enter を押したことにする
+
+        離れたことを調べるタイマーが間に入らないよう、2 つのメッセージを続けて並べる。
+        """
+        self._window.post(WM_TRAYICON, 0, NIN_POPUPCLOSE)
+        self._window.post(WM_HOTKEY, HOTKEY_CTRL_ENTER)
+
+    def pass_leave_time(self) -> None:
+        """カーソルが離れた一覧を閉じるのに十分な時間がたったことにする"""
+        for _ in range(LIST_WATCH_TICKS):
+            self._window.send(WM_TIMER, TIMER_LIST_WATCH)
+
     def open_list(self) -> Window:
         """トレイアイコンにカーソルを合わせたことにして、一覧を開く
 
@@ -220,12 +254,17 @@ enabled = false
 
     def open_row_menu(self, issue_id: int) -> PopupMenu:
         """一覧のチケットの行メニューを開く"""
+        return self._open_row_menu_at(self.row_position(issue_id))
+
+    def row_position(self, issue_id: int) -> int:
+        """一覧でチケットの行がある高さ"""
         for y in range(self._ROW_SCAN_STEP, self.find_list().size[1], self._ROW_SCAN_STEP):
             if (menu := self._open_row_menu_at(y)) is None:
                 continue
-            if self._issue_of(menu) == issue_id:
-                return menu
+            found = self._issue_of(menu)
             menu.dismiss()
+            if found == issue_id:
+                return y
         raise AssertionError(f"一覧に #{issue_id} の行がない")
 
     def listed_issues(self) -> list[int]:

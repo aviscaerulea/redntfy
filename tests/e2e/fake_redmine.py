@@ -48,6 +48,7 @@ class FakeRedmine:
     failing に入れたパスの正規表現に一致する要求には、値のステータスを返す。
     after_list に入れた処理は、次にチケット一覧を返した直後に 1 回だけ実行する。
     details_open を clear すると、set するまでチケット 1 件の取得への応答を止める。
+    details_requested は、チケット 1 件の取得を受けると set する。
     受けた登録と更新は writes に残す。write_status を入れると、登録と更新にそのステータスを返す。
     write_status が 502 か 504 なら、登録と更新をデータに反映してから返す（応答だけが失われた状態）。
     unexpected には、対応していない要求と API キーの違う要求を残す。
@@ -62,6 +63,7 @@ class FakeRedmine:
         self.has_personal_project = False
         self.details_open = threading.Event()
         self.details_open.set()
+        self.details_requested = threading.Event()
         self.writes: list[tuple[str, str, dict]] = []
         self.write_status: int | None = None
         self.unexpected: list[str] = []
@@ -297,6 +299,7 @@ class FakeRedmine:
                 """取得への応答"""
                 url = urlsplit(self.path)
                 if re.fullmatch(r"/issues/\d+\.json", url.path):
+                    redmine.details_requested.set()
                     redmine.details_open.wait()
                 self._answer(url.path, lambda: redmine._respond(url.path, parse_qs(url.query)))
 

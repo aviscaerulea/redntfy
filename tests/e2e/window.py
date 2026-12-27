@@ -15,6 +15,7 @@ TIMEOUT_SEC = 20
 WM_GETTEXT = 0x000D
 WM_KEYDOWN = 0x0100
 WM_CHAR = 0x0102
+WM_LBUTTONUP = 0x0202
 BM_CLICK = 0x00F5
 MN_GETHMENU = 0x01E1
 
@@ -185,6 +186,10 @@ class Window:
         if not self.enabled:
             raise AssertionError(f"ボタン「{self.text}」を押せない")
         self.post(BM_CLICK)
+
+    def click_at(self, y: int) -> None:
+        """窓の左端に近い、高さ y の位置を左クリックする"""
+        self.post(WM_LBUTTONUP, 0, y << 16 | 40)
 
     def capture(self, path: Path) -> None:
         """描画が落ち着くのを待ち、窓の見た目を PNG で保存する

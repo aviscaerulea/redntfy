@@ -707,6 +707,7 @@ struct SoundContext {
 
 static constexpr wchar_t TEST_DIR_OPTION[]  = L"--test-dir";
 static constexpr wchar_t TOAST_RECORD_FILENAME[] = L"toasts.log";
+static constexpr wchar_t URL_RECORD_FILENAME[]   = L"urls.log";
 
 static std::wstring g_testDir;
 
@@ -3734,10 +3735,18 @@ static std::wstring buildIconTag() {
     return tag;
 }
 
-// テスト用の起動で、Toast の XML を 1 行 1 通で記録する
-static void recordToast(const std::wstring& xml) {
-    std::ofstream(g_testDir + L"\\" + TOAST_RECORD_FILENAME, std::ios::binary | std::ios::app)
-        << wideToUtf8(xml) + "\n";
+// テスト用の起動で、利用者へ出す代わりに、内容を 1 行 1 件で --test-dir のファイルに記録する
+static void recordForTest(const wchar_t* fileName, const std::wstring& line) {
+    std::ofstream(g_testDir + L"\\" + fileName, std::ios::binary | std::ios::app) << wideToUtf8(line) + "\n";
+}
+
+// URL を利用者のブラウザで開く（テスト用の起動では開かずに記録する）
+static void openUrl(const std::wstring& url) {
+    if (!g_testDir.empty()) {
+        recordForTest(URL_RECORD_FILENAME, url);
+        return;
+    }
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // Toast XML を WinRT に渡して通知を表示する
@@ -3748,7 +3757,7 @@ static void recordToast(const std::wstring& xml) {
 // チケットでない Toast は呼び出し側が文言を差し替える。
 // 例外は投げない。WinRT の失敗は Toast の 1 行目を添えてログに残し、呼び出し側の処理は続ける。
 // （どの呼び出し側も Toast の失敗で処理を変えないため、例外処理をここに集約する）
-// テスト用の起動では表示せず、recordToast で記録する。
+// テスト用の起動では表示せず、recordForTest で記録する。
 static void dispatchToastXml(std::wstring xml, const std::wstring& permalink,
                              const std::wstring& line1,
                              const std::wstring& buttonLabel = L"チケットを開く")
@@ -3765,7 +3774,7 @@ static void dispatchToastXml(std::wstring xml, const std::wstring& permalink,
         winrt::Windows::Data::Xml::Dom::XmlDocument doc;
         doc.LoadXml(xml);
         if (!g_testDir.empty()) {
-            recordToast(xml);
+            recordForTest(TOAST_RECORD_FILENAME, xml);
             return;
         }
 
@@ -5365,21 +5374,20 @@ static void handleTrayCommand(UINT id) {
         return;
     }
     if (id == IDM_OPEN_GUIDE) {
-        ShellExecuteW(nullptr, L"open", GUIDE_URL, nullptr, nullptr, SW_SHOWNORMAL);
+        openUrl(GUIDE_URL);
         return;
     }
     if (id == IDM_OPEN_GITHUB) {
         const wchar_t* url = g_updateAvailable.load() ? GITHUB_RELEASES_URL : GITHUB_URL;
-        ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+        openUrl(url);
         return;
     }
     if (id == IDM_OPEN_QUERY) {
         // Redmine の代表画面（queryUrl）をブラウザで開く。
         // 無効モード中は一覧が開けず本来到達しないが、url が isHttpUrl 未検証のまま
-        // ShellExecuteW へ渡る経路を将来にわたり残さないための直接ガード
+        // openUrl へ渡る経路を将来にわたり残さないための直接ガード
         if (isDisabled()) return;
-        std::wstring url = queryUrl(g_currentConfig);
-        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        openUrl(queryUrl(g_currentConfig));
         return;
     }
     if (id == IDM_OPEN_CONFIG) {
@@ -6490,15 +6498,14 @@ static void openListRow(int layoutIndex, bool keepOpen) {
     const auto& row = g_listLayout[static_cast<size_t>(layoutIndex)];
     if (keepOpen) g_listKeepOpen = true;
     if (row.kind == ListRowKind::Issue && row.index < g_issueItems.size()) {
-        // 参照はメッセージポンプ越しに持ち越さない。ShellExecuteW は
+        // 参照はメッセージポンプ越しに持ち越さない。openUrl の ShellExecuteW は
         // 内部でポンプを回し得るため、実行中に g_issueItems が差し替わると
         // 参照が dangling になる。id と URL を値でコピーしてから呼ぶ。
         const int          id  = g_issueItems[row.index].id;
         const std::wstring url = g_issueItems[row.index].url;
         // URL 検証を通った行だけ開いて既読化する（誤既読の防止。旧メニュー実装と同じ契約）
         if (isHttpUrl(url)) {
-            ShellExecuteW(nullptr, L"open", url.c_str(),
-                          nullptr, nullptr, SW_SHOWNORMAL);
+            openUrl(url);
             markIssueRead(id);
             // 開いたままの一覧では当該行の未読表示をその場で外す。（ポンプ越しに
             // g_issueItems が差し替わり得るため、添字でなく id で探し直す）
@@ -7960,7 +7967,7 @@ static void ensureLocalTomlTemplate(const std::wstring& exeDir) {
 // 呼び出し前に g_disabledReason が設定済みであること。
 // 全分岐共通でセットアップガイド（定数 URL）を開き、原因別の Redmine ページ誘導と併用する。
 // InvalidApiKey / InvalidQueryIds は url の有効性が検証済みの場合のみ到達するため、
-// ここでの ShellExecuteW は http(s) URL しか受け取らない。
+// ここでの openUrl は http(s) URL しか受け取らない。
 static void enterDisabledMode(HWND hWnd, DisabledReason reason,
                               const Config& cfg, const std::wstring& exeDir) {
     // 一覧のトグルのショートカットキーを解除する。（無効モードでは一覧を出さず、復帰は再起動のみのため、
@@ -7978,7 +7985,7 @@ static void enterDisabledMode(HWND hWnd, DisabledReason reason,
     ShellExecuteW(nullptr, L"open", configPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
     // 設定不備の解消手順を示すセットアップガイドを開く（原因別の Redmine ページ誘導と併用）
-    ShellExecuteW(nullptr, L"open", GUIDE_URL, nullptr, nullptr, SW_SHOWNORMAL);
+    openUrl(GUIDE_URL);
 
     // 原因別のブラウザ誘導と Toast（permalink 空 = ボタンなし。silent=false で OS 通知音）
     if (reason == DisabledReason::InvalidUrl) {
@@ -7987,8 +7994,7 @@ static void enterDisabledMode(HWND hWnd, DisabledReason reason,
                    L"設定後は redntfy を再起動してください", L"");
     }
     else if (reason == DisabledReason::InvalidApiKey) {
-        std::wstring accountUrl = cfg.redmineUrl + L"/my/account";
-        ShellExecuteW(nullptr, L"open", accountUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        openUrl(cfg.redmineUrl + L"/my/account");
         // 環境変数のキーは設定ファイルより優先するため、環境変数から採ったときは環境変数の修正を案内する
         showToast3(L"認証エラー",
                    cfg.apiKeyFromEnv ? L"Redmine の API アクセスキーを環境変数 REDMINE_API_KEY に設定してください"
@@ -7996,8 +8002,7 @@ static void enterDisabledMode(HWND hWnd, DisabledReason reason,
                    L"設定後は redntfy を再起動してください", L"");
     }
     else {
-        std::wstring issuesUrl = cfg.redmineUrl + L"/issues";
-        ShellExecuteW(nullptr, L"open", issuesUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        openUrl(cfg.redmineUrl + L"/issues");
         showToast3(L"設定エラー",
                    L"グローバル保存クエリ（プロジェクト未指定で保存したクエリ）の id を query_ids に設定してください",
                    L"設定後は redntfy を再起動してください", L"");
