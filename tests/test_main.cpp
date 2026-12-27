@@ -1507,6 +1507,25 @@ static void testListNavigation() {
     g_listKeySelected = false;
 }
 
+// ==================== walkIssueLabel ====================
+
+// 番号に続く要素は、番号の数字と行の太さによらず同じ位置に揃い、全角数字は字の幅だけ進む
+static void testIssueNumberWidth() {
+    initMenuFonts();
+    HDC hdc = GetDC(nullptr);
+    auto width = [hdc](const wchar_t* number, HFONT font) {
+        IssueItem item;
+        item.label  = std::wstring(number) + UPDATED_MARK;
+        item.ranges = { { .offset = wcslen(number), .len = wcslen(UPDATED_MARK), .invisible = true } };
+        return walkIssueLabel(hdc, item, nullptr, 0, font, font, false);
+    };
+    CHECK(width(L"#211", g_hMenuFontBold) == width(L"#200", g_hMenuFontBold));
+    CHECK(width(L"#11111", g_hMenuFontBold) == width(L"#20000", g_hMenuFontBold));
+    CHECK(width(L"#211", g_hMenuFont) == width(L"#200", g_hMenuFont));
+    CHECK(width(L"第２回", g_hMenuFont) > width(L"第0回", g_hMenuFont));
+    ReleaseDC(nullptr, hdc);
+}
+
 // ==================== ピン留めと非表示の保存 ====================
 
 // ファイルの中身を読む（不在なら空文字）
@@ -1657,6 +1676,7 @@ int main() {
     testIssueLabelMatches();
     testListNavigation();
     testParseHotkey();
+    testIssueNumberWidth();
     testBackupBeforeSave();
     testDescribeHttpError();
     printf("checks: %d, failed: %d\n", g_checks, g_fails);

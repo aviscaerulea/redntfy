@@ -5431,6 +5431,8 @@ static HFONT scaledFont(HFONT src, int pct) {
 // 分割による字形整形の差は数 px にとどまるため受容する。
 // 範囲の sizePct が 100 未満なら縮小フォントで描き、ベースラインを基準フォントに揃える。
 // サイズ 100 のセグメントは従来どおり DT_VCENTER の中央配置のまま。
+// 先頭のセグメント（既定の書式では番号）は、半角数字をすべて 0 とみなした幅だけ進める。
+// 太字の「1」だけ幅の狭いフォント（Yu Gothic UI）でも、後ろの要素の位置を全行で揃えるため。
 // textRect が nullptr なら描画せず幅だけを返す。（measureIssueRow 用）
 // 範囲の invisible が true なら、その範囲は描かずに幅だけ進める。（計測と描画で幅が一致する）
 // uniformColor=true は範囲の色を無視して textColor 一色で描く。要求元はホット行と非表示行の
@@ -5455,8 +5457,11 @@ static int walkIssueLabel(HDC hdc, const IssueItem& item, const RECT* textRect,
         font = scaledFont(font, sizePct);
         SelectObject(hdc, font);
         int len = static_cast<int>(to - from);
+        std::wstring widthText = item.label.substr(from, to - from);
+        auto isHalfDigit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+        if (from == 0) std::replace_if(widthText.begin(), widthText.end(), isHalfDigit, L'0');
         SIZE sz = {};
-        GetTextExtentPoint32W(hdc, base + from, len, &sz);
+        GetTextExtentPoint32W(hdc, widthText.c_str(), len, &sz);
         if (textRect && visible) {
             RECT seg = *textRect;
             seg.left += x;
