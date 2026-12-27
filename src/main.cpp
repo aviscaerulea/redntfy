@@ -1461,13 +1461,22 @@ static bool g_hiddenSafeToSave = false;
 
 // 起動時に読み込めなかったファイルを、上書きする前に .bak へ退避する（g_saveMtx を保持して呼ぶ）
 // 読み込みに失敗した後の保存は空か途中までの内容になり、元の内容を失うため。
+// 前の退避が残っていれば上書きせず、.bak2、.bak3 と番号を付ける。
 // 退避できなければ false を返し、呼び出し側は保存しない。ファイル不在は退避するものがないため成功とする。
 static bool backupBeforeSave(const std::wstring& path, bool& safeToSave, const char* logTag) {
     if (safeToSave) return true;
-    if (CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE)) {
-        writeLog(std::string(logTag) + ": unreadable file backed up to .bak");
+    std::wstring suffix = L".bak";
+    DWORD err = ERROR_SUCCESS;
+    for (int n = 2; !CopyFileW(path.c_str(), (path + suffix).c_str(), TRUE); ++n) {
+        err = GetLastError();
+        if (err != ERROR_FILE_EXISTS) break;
+        err = ERROR_SUCCESS;
+        suffix = L".bak" + std::to_wstring(n);
     }
-    else if (const DWORD err = GetLastError(); err != ERROR_FILE_NOT_FOUND) {
+    if (err == ERROR_SUCCESS) {
+        writeLog(std::string(logTag) + ": unreadable file backed up to " + wideToUtf8(suffix));
+    }
+    else if (err != ERROR_FILE_NOT_FOUND) {
         writeLog(std::string(logTag) + ": save skipped (backup failed, error " + std::to_string(err) + ")");
         return false;
     }

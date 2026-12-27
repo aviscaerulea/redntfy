@@ -1548,6 +1548,19 @@ static void testBackupBeforeSave() {
     saveHidden(dir);
     CHECK(readAll(pinsBak) == brokenPins);
     CHECK(readAll(hiddenBak) == brokenHidden);
+    // 次の起動でも読み込めなければ、前の複製を残して別の名前で退避する（SAV-1）
+    const std::string brokenAgain[] = { R"([{"id":3},"x"])", R"([{"id":4},"x"])" };
+    for (int i = 0; i < 2; ++i) {
+        const std::wstring bak = pinsBak + std::to_wstring(i + 2);
+        writeAll(pins, brokenAgain[i]);
+        g_pinsSafeToSave = false;
+        loadPins(dir);
+        savePins(dir);
+        CHECK(readAll(pinsBak) == brokenPins);
+        CHECK(readAll(bak) == brokenAgain[i]);
+    }
+    DeleteFileW((pinsBak + L"2").c_str());
+    DeleteFileW((pinsBak + L"3").c_str());
     DeleteFileW(pinsBak.c_str());
     DeleteFileW(hiddenBak.c_str());
 
