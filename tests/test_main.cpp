@@ -1508,6 +1508,8 @@ static void testListNavigation() {
 
 // テストの列挙実行と集計出力（失敗ありなら終了コード 1）
 int main() {
+    // 異常終了しても、それまでの FAIL 行を残す
+    setvbuf(stdout, nullptr, _IONBF, 0);
     // 失敗診断は日本語（UTF-8）を含むため、コンソールの出力コードページを合わせる
     // （既定の CP932 のままだと wideToUtf8 の出力が文字化けして actual/expected が読めない）
     SetConsoleOutputCP(CP_UTF8);
