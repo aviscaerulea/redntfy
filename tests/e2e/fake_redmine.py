@@ -4,6 +4,7 @@
 import json
 import re
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -30,17 +31,19 @@ def user_name(user_id: int) -> str:
 class FakeRedmine:
     """チケットと保存クエリを持ち、redntfy が使う API に応答するサーバー
 
-    failing に入れたパスの正規表現に一致する要求には 500 を返す。
+    failing に入れたパスの正規表現に一致する要求には、値のステータスを返す。
+    after_list に入れた処理は、次にチケット一覧を返した直後に 1 回だけ実行する。
     unexpected には、対応していない要求と API キーの違う要求を残す。
     """
 
     def __init__(self) -> None:
         self.issues: dict[int, dict] = {}
         self.queries: dict[int, set[int]] = {1: set(), 2: set()}
-        self.failing: set[str] = set()
+        self.failing: dict[str, int] = {}
+        self.after_list: Callable[[], None] | None = None
         self.reports_version_fields = True
         self.unexpected: list[str] = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._change_time = datetime.now(UTC) + timedelta(minutes=1)
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -101,10 +104,17 @@ class FakeRedmine:
         note: str = "",
         attr: str | None = None,
         old: bool = False,
+        soon: bool = False,
     ) -> None:
-        """チケットを更新する（user が None なら、変更履歴を残さず更新日時だけを進める）"""
+        """チケットを更新する（user が None なら、変更履歴を残さず更新日時だけを進める）
+
+        更新の時刻は、old なら 1 時間前、soon なら前回の変更の 3 秒後、それ以外は今回の変更の時刻とする。
+        """
         with self._lock:
-            now = self._old_time() if old else self._next_time()
+            if old:
+                now = self._old_time()
+            else:
+                now = self._next_time(timedelta(seconds=3) if soon else timedelta(minutes=1))
             issue = self.issues[issue_id]
             issue["updated_on"] = now
             if user is None:
@@ -139,17 +149,22 @@ class FakeRedmine:
         """1 時間前の日時"""
         return self._format(datetime.now(UTC) - timedelta(hours=1))
 
-    def _next_time(self) -> str:
-        """呼ぶたびに 1 分ずつ進む、今回の変更の日時"""
-        self._change_time += timedelta(minutes=1)
+    def _next_time(self, step: timedelta = timedelta(minutes=1)) -> str:
+        """呼ぶたびに step ずつ進む、今回の変更の日時"""
+        self._change_time += step
         return self._format(self._change_time)
 
     def _respond(self, path: str, query: dict[str, list[str]]) -> tuple[int, dict]:
         """要求 1 件への応答（ステータスと本文）"""
-        if any(re.search(pattern, path) for pattern in self.failing):
-            return 500, {}
+        for pattern, status in self.failing.items():
+            if re.search(pattern, path):
+                return status, {}
         if path == "/issues.json":
-            return 200, self._issue_page(query)
+            page = self._issue_page(query)
+            after_list, self.after_list = self.after_list, None
+            if after_list:
+                after_list()
+            return 200, page
         if m := re.fullmatch(r"/issues/(\d+)\.json", path):
             issue = self.issues.get(int(m[1]))
             return (200, {"issue": issue}) if issue else (404, {})

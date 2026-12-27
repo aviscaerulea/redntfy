@@ -1148,22 +1148,27 @@ static void testSelectUpdaterJournal() {
     using Index = std::optional<size_t>;
     const std::string before2 = "2026-08-01T09:59:58Z";
     const std::string listOn  = "2026-08-01T10:00:00Z";
+    const std::string created = "2026-07-01T00:00:00Z";
     const std::string after1  = "2026-08-01T10:00:01Z";
     const std::string after2  = "2026-08-01T10:00:02Z";
     const std::string after3  = "2026-08-01T10:00:03Z";
     const std::string after4  = "2026-08-01T10:00:04Z";
     const std::string after6  = "2026-08-01T10:00:06Z";
-    CHECK(selectUpdaterJournal({listOn, after3}, listOn, listOn) == Index(1));
-    CHECK(selectUpdaterJournal({listOn, after3}, listOn, after3) == Index(0));
-    CHECK(selectUpdaterJournal({listOn, after1, after1}, listOn, after1) == Index(0));
-    CHECK(selectUpdaterJournal({after1, after4}, listOn, after4) == Index(0));
-    CHECK(selectUpdaterJournal({before2, after2}, listOn, after2) == Index(1));
-    CHECK(selectUpdaterJournal({listOn, listOn}, listOn, after6) == Index(1));
-    CHECK(selectUpdaterJournal({listOn, after6}, listOn, after6) == Index(0));
-    CHECK(!selectUpdaterJournal({after6}, listOn, after6));
-    CHECK(!selectUpdaterJournal({}, listOn, listOn));
-    CHECK(selectUpdaterJournal({listOn, after3}, listOn, "") == Index(1));
-    CHECK(selectUpdaterJournal({listOn, after3}, "", after3) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, listOn, created) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, after3, created) == Index(0));
+    CHECK(selectUpdaterJournal({listOn, after1, after1}, listOn, after1, created) == Index(0));
+    CHECK(selectUpdaterJournal({after1, after4}, listOn, after4, created) == Index(0));
+    CHECK(selectUpdaterJournal({before2, after2}, listOn, after2, created) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, listOn}, listOn, after6, created) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after6}, listOn, after6, created) == Index(0));
+    CHECK(!selectUpdaterJournal({after6}, listOn, after6, created));
+    CHECK(!selectUpdaterJournal({}, listOn, listOn, created));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, "", created) == Index(1));
+    CHECK(selectUpdaterJournal({listOn, after3}, "", after3, created) == Index(1));
+    // 一覧の取得時点で起票したままなら、取得後の更新の journal を選ばない
+    CHECK(!selectUpdaterJournal({after3}, listOn, after3, listOn));
+    CHECK(selectUpdaterJournal({listOn, after3}, listOn, after3, listOn) == Index(0));
+    CHECK(selectUpdaterJournal({after1}, listOn, listOn, listOn) == Index(0));
 }
 
 // 他人による未返信の主要変更の選定

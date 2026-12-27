@@ -2290,13 +2290,16 @@ static std::wstring issuesFilterQuery(int queryId) {
 // outAuthError は省略可（nullptr）。HTTP 401 検出時に true を書き込む。呼び出し側が
 // 認証エラー（api_key 無効）と一般的な取得失敗を区別するために使う。
 // outQueryError は省略可（nullptr）。HTTP 404 検出時に true を書き込む。
-// Redmine は存在しない・削除済み・プロジェクト配下の非グローバル・アクセス権のないクエリの
-// いずれでも 404 を返し、どれも query_ids の修正なしにはリトライで解決しない確定的な失敗。
-// ただし queryId が FALLBACK_QUERY_ID のときは書き込まない。（担当フィルタの 404 は
-// 設定不備を意味しないため、無効モードに落とさず通常の接続エラーとして扱う）
-// ネットワーク断は status 0、サーバ障害は 5xx になるため 404 と混同しない。
+// Redmine は、存在しないクエリ、削除済みのクエリ、プロジェクト配下にある非グローバルなクエリのいずれでも 404 を返し、
+// どれも query_ids の修正なしにはリトライで解決しない確定的な失敗。
+// outForbiddenQueryId は省略可（nullptr）。HTTP 403（表示する権限のないクエリ）の検出時に queryId を書き込む。
+// 権限は Redmine 側の設定で戻り得るため、404 と違って確定的な失敗とはしない。
+// ただし queryId が FALLBACK_QUERY_ID のときは、どちらにも書き込まない。（担当フィルタの 404 と 403 は
+// 設定不備を意味しないため、通常の接続エラーとして扱う）
+// ネットワーク断は status 0、サーバ障害は 5xx になるため 404・403 と混同しない。
 static bool fetchQueryIssues(const Config& cfg, int queryId, std::vector<Issue>& outIssues,
-                             bool* outAuthError = nullptr, bool* outQueryError = nullptr) {
+                             bool* outAuthError = nullptr, bool* outQueryError = nullptr,
+                             int* outForbiddenQueryId = nullptr) {
     outIssues.clear();
 
     const std::string logTag = "fetchQueryIssues(" + std::to_string(queryId) + ")";
@@ -2318,6 +2321,8 @@ static bool fetchQueryIssues(const Config& cfg, int queryId, std::vector<Issue>&
         if (!obj) {
             if (status == 401 && outAuthError)  *outAuthError  = true;
             if (status == 404 && queryId != FALLBACK_QUERY_ID && outQueryError) *outQueryError = true;
+            if (status == 403 && queryId != FALLBACK_QUERY_ID && outForbiddenQueryId)
+                *outForbiddenQueryId = queryId;
             return false;
         }
         try {
@@ -2386,13 +2391,16 @@ static bool fetchQueryIssues(const Config& cfg, int queryId, std::vector<Issue>&
 // state.json を上書きすると次回に「新規」誤通知が出るため。（単一クエリ時代の方針を維持）
 // outAuthError は省略可。fetchQueryIssues のいずれかで HTTP 401 を観測したときに true を書く。
 // outQueryError は省略可。同じく HTTP 404（query_id 不正）を観測したときに true を書く。
+// outForbiddenQueryId は省略可。同じく HTTP 403 を観測したときに、そのクエリ id を書く。
 static bool fetchIssues(const Config& cfg, std::vector<Issue>& outIssues,
-                        bool* outAuthError = nullptr, bool* outQueryError = nullptr) {
+                        bool* outAuthError = nullptr, bool* outQueryError = nullptr,
+                        int* outForbiddenQueryId = nullptr) {
     outIssues.clear();
     std::unordered_map<int, size_t> indexById;  // チケット id → outIssues の位置
     for (int qid : trackedQueryIds(cfg)) {
         std::vector<Issue> part;
-        if (!fetchQueryIssues(cfg, qid, part, outAuthError, outQueryError)) return false;
+        if (!fetchQueryIssues(cfg, qid, part, outAuthError, outQueryError, outForbiddenQueryId))
+            return false;
         for (auto& is : part) {
             auto [it, inserted] = indexById.try_emplace(is.id, outIssues.size());
             if (inserted) {
@@ -2513,13 +2521,18 @@ static bool journalMatchesUpdate(const std::string& journalCreatedOn, const std:
 // 通常は、listUpdatedOn に許容幅を足した時刻までで最も新しい journal を選ぶ。
 // 詳細応答の updated_on（detailUpdatedOn）が listUpdatedOn より新しければ、一覧の取得後に更新が入っている。
 // その場合は listUpdatedOn との差が最小の journal を選び、同差なら新しい方を採る。
+// さらに listUpdatedOn が起票日時（issueCreatedOn）と同じなら、一覧の取得時点では起票したままなので、
+// 許容幅を使わず、listUpdatedOn より後の journal を選ばない。
 // 日時を解釈できない journal は候補に含める。（journalMatchesUpdate と同じく既存の挙動に倒す）
 static std::optional<size_t> selectUpdaterJournal(const std::vector<std::string>& createdOns,
                                                   const std::string& listUpdatedOn,
-                                                  const std::string& detailUpdatedOn)
+                                                  const std::string& detailUpdatedOn,
+                                                  const std::string& issueCreatedOn)
 {
     const long long listEpoch = isoUtcToEpoch(listUpdatedOn);
     const bool updatedAfterList = listEpoch >= 0 && isoUtcToEpoch(detailUpdatedOn) > listEpoch;
+    const bool untouchedAtList  = updatedAfterList && listUpdatedOn == issueCreatedOn;
+    const long long latest = listEpoch + (untouchedAtList ? 0 : JOURNAL_MATCH_TOLERANCE_SEC);
     std::optional<size_t> best;
     long long bestDiff = 0;
     for (size_t i = createdOns.size(); i-- > 0;) {
@@ -2528,7 +2541,7 @@ static std::optional<size_t> selectUpdaterJournal(const std::vector<std::string>
             if (!best) best = i;
             break;
         }
-        if (created > listEpoch + JOURNAL_MATCH_TOLERANCE_SEC) continue;
+        if (created > latest) continue;
         const long long diff = created > listEpoch ? created - listEpoch : listEpoch - created;
         if (!best || diff < bestDiff) {
             best     = i;
@@ -2585,7 +2598,7 @@ static std::optional<size_t> selectOthersChange(const std::vector<JournalSummary
 }
 
 // 最終更新者（一覧取得時点の updated_on を作った journal の更新者）
-// ok は journals の取得・解析に成功したか。（journals が空でも成功。通信失敗と区別する）
+// ok は journals を取得できたか。（空でも成功。通信失敗と区別する。更新者を特定できたかは userId で見る）
 // userId 0 は journals 空（journal の無い新規チケット等）、一覧取得時点の updated_on に対応する journal が
 // 無い（journal を伴わない更新）、または取得失敗を表す。
 struct LastUpdater {
@@ -2686,7 +2699,8 @@ static LastUpdater fetchLastUpdater(const Config& cfg, int id, const std::string
         for (const auto& j : journals)
             createdOns.push_back(winrt::to_string(j.GetNamedString(L"created_on", L"")));
         const auto selected = selectUpdaterJournal(createdOns, listUpdatedOn,
-            winrt::to_string(issue.GetNamedString(L"updated_on", L"")));
+            winrt::to_string(issue.GetNamedString(L"updated_on", L"")),
+            winrt::to_string(issue.GetNamedString(L"created_on", L"")));
         if (!selected || !journalMatchesUpdate(createdOns[*selected], listUpdatedOn)) {
             writeLog("fetchLastUpdater(" + std::to_string(id)
                 + "): no journal matches updated_on; updater unknown");
@@ -4917,6 +4931,7 @@ struct WinRtApartment {
 };
 
 // GitHub の最新リリースを確認し、新版があれば Toast 通知とグローバル状態を更新する
+// 成果物（zip）の添付が済んでいないリリースは新版として扱わず、次回の起動で判定し直す。
 // 起動時のスレッドで 1 回だけ実行する。スレッドは detach せず wmain が終了時に join する。
 // （detach だとプロセス終了時の静的破棄と実行中の本関数が競合し、破棄済みの
 // g_mtx・g_latestVersion・g_logDir 等に触れる未定義動作になり得るため）
@@ -4940,9 +4955,11 @@ static void checkForUpdates() {
             }
 
             std::wstring tagName;
+            bool hasAssets = false;
             try {
                 auto json = winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(body));
-                tagName = json.GetNamedString(L"tag_name");
+                tagName   = json.GetNamedString(L"tag_name");
+                hasAssets = json.GetNamedArray(L"assets").Size() > 0;
             }
             catch (...) {
                 writeLog("update check: JSON parse failed");
@@ -4955,6 +4972,10 @@ static void checkForUpdates() {
 
             // 現在版より新しければグローバル状態を更新
             if (!isNewerVersion(tagName, APP_VERSION)) break;
+            if (!hasAssets) {
+                writeLog("update check: " + wideToUtf8(tagName) + " has no assets yet");
+                break;
+            }
 
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
@@ -8809,11 +8830,12 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
             ULONGLONG t0    = GetTickCount64();
             bool authError  = false;
             bool queryError = false;
+            int forbiddenQueryId = 0;
             // 取得の成否によらずクールダウンの起点を進める。（失敗の連発も抑止対象とする）
             g_lastPollAttemptTick.store(t0);
             // state.json の polled_on に書く取得開始時刻。（保存時刻ではない。saveState のコメントを参照）
             std::string polledOn = nowUtcIso();
-            bool ok = fetchIssues(cfg, issues, &authError, &queryError);
+            bool ok = fetchIssues(cfg, issues, &authError, &queryError, &forbiddenQueryId);
             ULONGLONG elapsed = GetTickCount64() - t0;
 
             // 取得試行をもって「起動直後の 1 回」は消費とする。（成功を待たない）
@@ -8843,6 +8865,11 @@ static void pollThreadFunc(std::wstring dataDir, Config cfg) {
                 // 取得中に立った印は読むだけにして残し、復帰を受けた次の取得でも使う。
                 if ((resumeTriggered || g_resumePoll.load()) && !manualTriggered)
                     writeLog("connection error toast suppressed (resume)");
+                else if (forbiddenQueryId != 0)
+                    showErrorToast(L"チケットを取得できません",
+                                   L"保存クエリ " + std::to_wstring(forbiddenQueryId)
+                                       + L" を表示する権限がない可能性があります。Redmine でクエリの公開範囲を確認してください",
+                                   manualTriggered);
                 else
                     showErrorToast(L"接続エラー", L"Redmine API に接続できません", manualTriggered);
                 waitInterruptible(RETRY_WAIT_MS);

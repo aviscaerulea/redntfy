@@ -129,7 +129,7 @@ class DetectionTest(NotifyTestCase):
         self.app.configure([1, 2])
         self.start_quietly()
         self.redmine.update_issue(100, YAMADA, note="確認した")
-        self.redmine.failing.add(r"^/issues\.json$")
+        self.redmine.failing[r"^/issues\.json$"] = 500
         self.assertEqual(self.update_now().title, "接続エラー")
         self.redmine.failing.clear()
         self.assert_notified(100, "更新：山田太郎")
@@ -145,6 +145,30 @@ class DetectionTest(NotifyTestCase):
         self.app.state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         self.redmine.enter_query(100, 2)
         self.start_quietly()
+
+    def test_DET_9_updated_during_fetch(self) -> None:
+        self.start_quietly()
+        self.redmine.add_issue(101)
+        self.redmine.after_list = lambda: self.redmine.update_issue(101, SUZUKI, note="確認した", soon=True)
+        self.assert_notified(101, "新規：山田太郎")
+        self.assert_notified(101, "更新：鈴木花子")
+
+
+class FetchFailureTest(NotifyTestCase):
+    """取得の失敗"""
+
+    def test_ERR_1_forbidden_query(self) -> None:
+        self.start_quietly()
+        self.redmine.failing[r"^/issues\.json$"] = 403
+        toast = self.update_now()
+        self.assertEqual(toast.title, "チケットを取得できません")
+        self.assertIn("保存クエリ 1 を表示する権限がない可能性", toast.body)
+
+    def test_ERR_1_forbidden_without_query(self) -> None:
+        self.app.configure([])
+        self.start_quietly()
+        self.redmine.failing[r"^/issues\.json$"] = 403
+        self.assertEqual(self.update_now().title, "接続エラー")
 
 
 class ExclusionTest(NotifyTestCase):
@@ -197,7 +221,7 @@ class ExclusionTest(NotifyTestCase):
         self.start_quietly()
 
     def test_EXC_5_unknown_user_id(self) -> None:
-        self.redmine.failing.add(r"^/users/current\.json$")
+        self.redmine.failing[r"^/users/current\.json$"] = 500
         self.redmine.add_issue(101, assigned_to=MY_GROUP, old=True)
         self.start_quietly()
         self.app.choose(IDM_ASSIGNED_TO_ME)
@@ -205,7 +229,7 @@ class ExclusionTest(NotifyTestCase):
         self.assert_notified(101, "更新：山田太郎")
 
     def test_EXC_6_unknown_versions(self) -> None:
-        self.redmine.failing.add(r"/versions\.json$")
+        self.redmine.failing[r"/versions\.json$"] = 500
         self.redmine.add_issue(101, project=PROJECT_WITHOUT_VERSION, old=True)
         self.start_quietly()
         self.app.choose(IDM_EXCLUDE_NO_VERSION)
@@ -292,7 +316,7 @@ class OwnChangeTest(NotifyTestCase):
         self.assert_notified(100, "更新")
 
     def test_OWN_7_unknown_user_id(self) -> None:
-        self.redmine.failing.add(r"^/users/current\.json$")
+        self.redmine.failing[r"^/users/current\.json$"] = 500
         self.start_quietly()
         self.redmine.update_issue(100, ME, note="確認した")
         self.assert_notified(100, "更新：自分太郎")
