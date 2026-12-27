@@ -6,11 +6,18 @@ import unittest
 from pathlib import Path
 
 from fake_redmine import FakeRedmine
+from hidden_desktop import is_hidden
 from redntfy_app import RedntfyApp, Toast
 
 
 class AppTestCase(unittest.TestCase):
     """1 時間前に起票されたチケット #100 が保存クエリ 1 にある状態から始める"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """利用者のデスクトップに窓を出さないことの確認"""
+        if not is_hidden():
+            raise AssertionError("hidden_desktop.py を通さずに起動した（実行は task test-e2e）")
 
     def setUp(self) -> None:
         """偽サーバーと、起動前の redntfy の用意"""

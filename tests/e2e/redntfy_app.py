@@ -25,10 +25,10 @@ LIST_CLASS = "redntfy_list"
 
 WM_CONTEXTMENU = 0x007B
 WM_COMMAND = 0x0111
+WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
 WM_HOTKEY = 0x0312
 WM_TRAYICON = 0x0401
-NIN_SELECT = 0x0400
 NIN_POPUPOPEN = 0x0406
 
 # src/main.cpp のホットキーの ID
@@ -193,10 +193,13 @@ enabled = false
         self._window.send(WM_HOTKEY, hotkey_id)
 
     def click_tray_icon(self) -> None:
-        """トレイアイコンを左クリックしたことにし、一覧が開くか閉じるのを待つ"""
+        """トレイアイコンを左クリックしたことにし、一覧が開くか閉じるのを待つ
+
+        専用のデスクトップには通知領域がなく、本体は旧方式の WM_LBUTTONUP を左クリックとして受ける。
+        """
         self._wait_menu_opener()
         was_open = self.find_list() is not None
-        self._window.post(WM_TRAYICON, 0, NIN_SELECT)
+        self._window.post(WM_TRAYICON, 0, WM_LBUTTONUP)
         self._wait("一覧の開閉", lambda: (self.find_list() is not None) != was_open)
 
     def open_list(self) -> Window:
