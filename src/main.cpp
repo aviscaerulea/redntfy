@@ -6392,19 +6392,39 @@ static RECT listRowRect(HWND hWnd, const ListRowLayout& row) {
 }
 
 // 一覧の 1 行の再描画
-// g_issueItems の添字 itemIndex に対応する行だけを再描画する。（一覧に無ければ何もしない）
+// kind と index（チケット行では g_issueItems の添字、ほかの行では 0）に対応する行だけを再描画する。（一覧に無ければ何もしない）
 // erase は FALSE：行描画が背景ごと塗るため消去は不要で、TRUE だと全面消去→再描画の
 // 白フラッシュ（チラつき）が見える。
-static void redrawIssueRow(size_t itemIndex) {
+static void redrawListRow(ListRowKind kind, size_t index) {
     if (!g_listWnd) return;
     for (const auto& row : g_listLayout) {
-        if (row.kind == ListRowKind::Issue && row.index == itemIndex) {
+        if (row.kind == kind && row.index == index) {
             RECT rc = listRowRect(g_listWnd, row);
             InvalidateRect(g_listWnd, &rc, FALSE);
             UpdateWindow(g_listWnd);
             return;
         }
     }
+}
+
+// 一覧のチケット行の再描画（itemIndex は g_issueItems の添字）
+static void redrawIssueRow(size_t itemIndex) {
+    redrawListRow(ListRowKind::Issue, itemIndex);
+}
+
+// 一覧のフッタの文言（visible は buildListRows が返す未処理件数）
+// 右クリックの案内は項目を列挙せず総称にする。（フッタ幅が一覧の最小幅を決めるため短く保ち、
+// 行メニューの項目が増えても文言を追随させずに済ませる）
+static std::wstring listFooterText(int visible) {
+    return L"未処理 " + std::to_wstring(visible) + L" 件（クリックでブラウザ表示 ／ 右クリックでメニュー）";
+}
+
+// 開いたままの一覧で、フッタに出る件数を更新
+static void refreshListFooter() {
+    int visible = 0;
+    buildListRows(visible);
+    g_listFooterText = listFooterText(visible);
+    redrawListRow(ListRowKind::Footer, 0);
 }
 
 // ホット行（マウスとキー操作で共用する選択行）を変える
@@ -7196,10 +7216,7 @@ static void showListPopup(HWND trayWnd, bool refresh, const POINT* anchor) {
             pushRow(ListRowKind::Issue, static_cast<int>(sz.cy), idx);
             ++idx;
         }
-        // 右クリックの案内は項目を列挙せず総称にする。（フッタ幅が一覧の最小幅を決めるため短く保ち、
-        // 行メニューの項目が増えても文言を追随させずに済ませる）
-        g_listFooterText = L"未処理 " + std::to_wstring(visible)
-            + L" 件（クリックでブラウザ表示 ／ 右クリックでメニュー）";
+        g_listFooterText = listFooterText(visible);
         width = (std::max)(width, textRowWidth(g_listFooterText.c_str()));
         pushRow(ListRowKind::Separator, 9, 0);  // メニューのセパレータ相当（余白込み）
         pushRow(ListRowKind::Footer, textRowHeight, 0);
@@ -7420,7 +7437,7 @@ static void registerToggleHotkey(HWND hWnd, const std::wstring& spec) {
 enum class IssueRowState { Normal, Pinned, Hidden };
 
 // チケット項目を指定の状態へ遷移させる（一覧ポップアップの行右クリックメニュー）
-// g_pins・g_hiddenIds と item.pinned/hidden を更新し、当該行を再描画する。
+// g_pins・g_hiddenIds と item.pinned/hidden を更新し、当該行とフッタの件数を再描画する。
 // （マーカー・グレーの描画自体は drawIssueRow が pinned/hidden を参照して行う）
 // 対象は id で探す。メニューのモーダルループ中にポーリングが g_issueItems を組み直し得るため、
 // 添字は使わない。一覧から消えた id、現在と同じ状態の指定は何もしない。
@@ -7497,6 +7514,7 @@ static void setIssueState(int issueId, IssueRowState target) {
     item.unread = nowUnread;
 
     redrawIssueRow(itemIndex);
+    refreshListFooter();
     // 遷移で必ずどちらかの集合が変わるが、片側だけの変化を追う分岐より両方の保存の方が単純で、
     // 書き出しはどちらも小さい。（tmp 経由の atomicWriteJson で破損もしない）
     savePins(g_dataDir);

@@ -283,6 +283,14 @@ class RowMenuTest(UiTestCase):
                 self.assertEqual([pin["id"] for pin in self.saved("pins.json")], pinned)
                 self.assertEqual(self.saved("hidden.json"), hidden)
 
+    def test_LST_5_count_follows_state(self) -> None:
+        self.redmine.add_issue(101, days_ago=1)
+        self.start_quietly()
+        window = self.app.open_list()
+        self.app.open_row_menu(101).choose("非表示")
+        self.app.open_row_menu(100).dismiss()
+        self.screenshot(window, "list-hidden", "#101：灰色の文字に取消線", "最下行は「未処理 1 件」")
+
     def test_priority_and_due_date(self) -> None:
         self.start_quietly()
         self.app.open_list()

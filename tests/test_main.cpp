@@ -1526,6 +1526,43 @@ static void testIssueNumberWidth() {
     ReleaseDC(nullptr, hdc);
 }
 
+// ==================== setIssueState ====================
+
+// 行メニューで状態を変えると、開いたままの一覧の未処理件数も変わる（LST-5）
+static void testIssueStateFooter() {
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dataDir = g_dataDir;
+    g_dataDir = std::wstring(tmp) + L"redntfy_test_state_" + std::to_wstring(GetCurrentProcessId());
+    CHECK(CreateDirectoryW(g_dataDir.c_str(), nullptr) != FALSE);
+    g_issues.assign(2, Issue{});
+    g_issues[0].id = 1;
+    g_issues[1].id = 2;
+    g_issueItems.assign(2, IssueItem{});
+    g_issueItems[0].id = 1;
+    g_issueItems[1].id = 2;
+    auto footerStartsWith = [](const wchar_t* text) { return g_listFooterText.rfind(text, 0) == 0; };
+
+    setIssueState(1, IssueRowState::Hidden);
+    CHECK(footerStartsWith(L"未処理 1 件"));
+    setIssueState(2, IssueRowState::Hidden);
+    CHECK(footerStartsWith(L"未処理 0 件"));
+    setIssueState(1, IssueRowState::Pinned);
+    CHECK(footerStartsWith(L"未処理 1 件"));
+    setIssueState(2, IssueRowState::Normal);
+    CHECK(footerStartsWith(L"未処理 2 件"));
+
+    DeleteFileW((g_dataDir + L"\\" + PINS_FILENAME).c_str());
+    DeleteFileW((g_dataDir + L"\\" + HIDDEN_FILENAME).c_str());
+    CHECK(RemoveDirectoryW(g_dataDir.c_str()) != FALSE);
+    g_dataDir = dataDir;
+    g_issues.clear();
+    g_issueItems.clear();
+    g_pins.clear();
+    g_hiddenIds.clear();
+    g_listFooterText.clear();
+}
+
 // ==================== ピン留めと非表示の保存 ====================
 
 // ファイルの中身を読む（不在なら空文字）
@@ -1677,6 +1714,7 @@ int main() {
     testListNavigation();
     testParseHotkey();
     testIssueNumberWidth();
+    testIssueStateFooter();
     testBackupBeforeSave();
     testDescribeHttpError();
     printf("checks: %d, failed: %d\n", g_checks, g_fails);
