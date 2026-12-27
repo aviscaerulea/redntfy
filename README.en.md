@@ -97,6 +97,8 @@ See the comments in `redntfy.toml` for each item.
 - Changes to the configuration files or the environment variable take effect only after a restart
 - Only global custom queries, which do not belong to a project, can be used to choose the notified tickets
 - If the connection settings are wrong, the app stops notifications and shows how to fix them on the tray icon
+- To connect to a different Redmine, exit the app and delete the JSON files in `%LOCALAPPDATA%\redntfy`
+  - Otherwise, the notification records, pins, and hidden tickets from the previous Redmine apply to different tickets that have the same numbers
 
 ## License
 
