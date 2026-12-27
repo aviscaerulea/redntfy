@@ -26,8 +26,8 @@ build.ps1 は `Microsoft.VisualStudio.DevShell.dll` + `Enter-VsDevShell` で VC+
 ## テスト方法
 
 単体テストは `task test` で実行する。実体は tests/test_main.cpp で、src/main.cpp を丸ごと
-include して static 関数を直接検査する自前ミニハーネスだ。対象は純粋ロジックのみで、
-HTTP・UI・音声は含まない。
+include して static 関数を直接検査する自前ミニハーネスだ。対象は純粋ロジックと、
+読み込めないファイルの扱いで、HTTP・UI・音声は含まない。
 
 通しテストは `task test-e2e` で実行する。tests/e2e/ の Python（標準ライブラリだけを使う）が、実際の exe を偽の
 Redmine サーバーにつないで起動し、`spec.md` の要件を番号ごとに確かめる。テスト名の先頭が要件の番号を表す。
@@ -38,6 +38,7 @@ Redmine サーバーにつないで起動し、`spec.md` の要件を番号ご�
   - 音、未読、Toast の実際の表示：`TST-5` から `TST-7`、`TST-9` から `TST-11`、`TST-13`、`TST-14`、`MAN-5`
   - 一覧と行メニューの操作：接頭辞が `LST` と `REG` の要件
   - GitHub への問い合わせ：接頭辞が `UPD` の要件
+  - 起動時に読み込めないファイルの扱い（単体テストで確かめる）：接頭辞が `SAV` の要件
 
 - 通しテストの exe は `--test-dir <dir>` で起動する  
   利用者に告知しないテスト専用の引数で、設定、状態、ログ、`sound.wav` の置き場を `<dir>` に変える。

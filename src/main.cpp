@@ -1455,6 +1455,26 @@ static bool saveState(const std::wstring& dir, const Config& cfg, const std::vec
 // ロスト・アップデートを防ぐ。ロック順は g_saveMtx → g_mtx の一方向のみ。
 static std::mutex g_saveMtx;
 
+// 上書きしてよいか（起動時に読み込めたか、元のファイルを退避した。起動後は g_saveMtx で保護する）
+static bool g_pinsSafeToSave   = false;
+static bool g_hiddenSafeToSave = false;
+
+// 起動時に読み込めなかったファイルを、上書きする前に .bak へ退避する（g_saveMtx を保持して呼ぶ）
+// 読み込みに失敗した後の保存は空か途中までの内容になり、元の内容を失うため。
+// 退避できなければ false を返し、呼び出し側は保存しない。ファイル不在は退避するものがないため成功とする。
+static bool backupBeforeSave(const std::wstring& path, bool& safeToSave, const char* logTag) {
+    if (safeToSave) return true;
+    if (CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE)) {
+        writeLog(std::string(logTag) + ": unreadable file backed up to .bak");
+    }
+    else if (const DWORD err = GetLastError(); err != ERROR_FILE_NOT_FOUND) {
+        writeLog(std::string(logTag) + ": save skipped (backup failed, error " + std::to_string(err) + ")");
+        return false;
+    }
+    safeToSave = true;
+    return true;
+}
+
 // ピン留めの保存
 // トグル操作とポーリング時の鮮度更新のたびに g_pins を上書き保存する。g_mtx ロック外で呼ぶこと。
 // g_saveMtx で保存全体（スナップショット→書き込み）を直列化する。
@@ -1484,7 +1504,9 @@ static void savePins(const std::wstring& dir) {
                 arr.Append(o);
             }
         }
-        atomicWriteJson(dir + L"\\" + PINS_FILENAME, winrt::to_string(arr.Stringify()), "pins");
+        const std::wstring path = dir + L"\\" + PINS_FILENAME;
+        if (!backupBeforeSave(path, g_pinsSafeToSave, "pins")) return;
+        atomicWriteJson(path, winrt::to_string(arr.Stringify()), "pins");
     }
     catch (...) {
         writeLog("pins: save failed (exception)");
@@ -1535,6 +1557,7 @@ static void loadPins(const std::wstring& dir) {
             p.commenterDisplay = winrt::to_string(o.GetNamedString(L"commenter", L""));
             if (p.id > 0) g_pins.push_back(std::move(p));
         }
+        g_pinsSafeToSave = true;
         writeLog("pins: loaded " + std::to_string(g_pins.size()) + " entries");
     }
     catch (...) {
@@ -1555,7 +1578,9 @@ static void saveHidden(const std::wstring& dir) {
             std::lock_guard<std::mutex> lk(g_mtx);
             for (int id : g_hiddenIds) arr.Append(JsonValue::CreateNumberValue(id));
         }
-        atomicWriteJson(dir + L"\\" + HIDDEN_FILENAME, winrt::to_string(arr.Stringify()), "hidden");
+        const std::wstring path = dir + L"\\" + HIDDEN_FILENAME;
+        if (!backupBeforeSave(path, g_hiddenSafeToSave, "hidden")) return;
+        atomicWriteJson(path, winrt::to_string(arr.Stringify()), "hidden");
     }
     catch (...) {
         writeLog("hidden: save failed (exception)");
@@ -1577,6 +1602,7 @@ static void loadHidden(const std::wstring& dir) {
             int id = static_cast<int>(item.GetNumber());
             if (id > 0) g_hiddenIds.insert(id);
         }
+        g_hiddenSafeToSave = true;
         writeLog("hidden: loaded " + std::to_string(g_hiddenIds.size()) + " entries");
     }
     catch (...) {

@@ -9,6 +9,7 @@
 // 例外は、実行日の今日を内部で取る判定（優先度順の期日の繰り上げ）で、期日を実行日の
 // JST 当日からの相対で作って検査する。（固定日付だと日が経つと全件が期限切れになる）
 #include "../src/main.cpp"
+#include <fstream>
 
 // 検査数と失敗数（main が集計を出力し、失敗ありなら終了コード 1）
 static int g_checks = 0;
@@ -1506,6 +1507,79 @@ static void testListNavigation() {
     g_listKeySelected = false;
 }
 
+// ==================== ピン留めと非表示の保存 ====================
+
+// ファイルの中身を読む（不在なら空文字）
+static std::string readAll(const std::wstring& path) {
+    std::ifstream in(path.c_str(), std::ios::binary);
+    return { std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+}
+
+// ファイルを作る（既存なら置き換える）
+static void writeAll(const std::wstring& path, const std::string& text) {
+    std::ofstream(path.c_str(), std::ios::binary) << text;
+}
+
+static void testBackupBeforeSave() {
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"redntfy_test_" + std::to_wstring(GetCurrentProcessId());
+    CHECK(CreateDirectoryW(dir.c_str(), nullptr) != FALSE);
+    const std::wstring pins      = dir + L"\\" + PINS_FILENAME;
+    const std::wstring hidden    = dir + L"\\" + HIDDEN_FILENAME;
+    const std::wstring pinsBak   = pins + L".bak";
+    const std::wstring hiddenBak = hidden + L".bak";
+
+    // 途中の要素で読み込みに失敗したファイルは、上書きの前に元の内容を残す
+    const std::string brokenPins   = R"([{"id":1},"x",{"id":2}])";
+    const std::string brokenHidden = R"([10,"x",20])";
+    writeAll(pins, brokenPins);
+    writeAll(hidden, brokenHidden);
+    g_pinsSafeToSave = g_hiddenSafeToSave = false;
+    loadPins(dir);
+    loadHidden(dir);
+    savePins(dir);
+    saveHidden(dir);
+    CHECK(readAll(pinsBak) == brokenPins);
+    CHECK(readAll(hiddenBak) == brokenHidden);
+    CHECK(readAll(hidden) == "[10]");
+    // 退避は 1 回だけ（続く保存で退避した内容を上書きしない）
+    savePins(dir);
+    saveHidden(dir);
+    CHECK(readAll(pinsBak) == brokenPins);
+    CHECK(readAll(hiddenBak) == brokenHidden);
+    DeleteFileW(pinsBak.c_str());
+    DeleteFileW(hiddenBak.c_str());
+
+    // 他プロセスの占有で退避もできない間は、保存しない
+    writeAll(hidden, "[30]");
+    g_hiddenSafeToSave = false;
+    HANDLE lock = CreateFileW(hidden.c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(lock != INVALID_HANDLE_VALUE);
+    loadHidden(dir);
+    saveHidden(dir);
+    CloseHandle(lock);
+    CHECK(readAll(hidden) == "[30]");
+
+    // 読み込めたファイルと、最初からないファイルは退避しない
+    loadHidden(dir);
+    saveHidden(dir);
+    CHECK(readAll(hidden) == "[30]");
+    CHECK(GetFileAttributesW(hiddenBak.c_str()) == INVALID_FILE_ATTRIBUTES);
+    DeleteFileW(pins.c_str());
+    g_pinsSafeToSave = false;
+    loadPins(dir);
+    savePins(dir);
+    CHECK(GetFileAttributesW(pins.c_str()) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(pinsBak.c_str()) == INVALID_FILE_ATTRIBUTES);
+
+    DeleteFileW(pins.c_str());
+    DeleteFileW(hidden.c_str());
+    CHECK(RemoveDirectoryW(dir.c_str()) != FALSE);
+    g_pins.clear();
+    g_hiddenIds.clear();
+}
+
 // テストの列挙実行と集計出力（失敗ありなら終了コード 1）
 int main() {
     // 異常終了しても、それまでの FAIL 行を残す
@@ -1556,6 +1630,7 @@ int main() {
     testIssueLabelMatches();
     testListNavigation();
     testParseHotkey();
+    testBackupBeforeSave();
     printf("checks: %d, failed: %d\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }
