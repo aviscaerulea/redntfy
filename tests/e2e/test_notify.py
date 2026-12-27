@@ -164,7 +164,7 @@ class FetchFailureTest(NotifyTestCase):
         self.assertEqual(toast.title, "チケットを取得できません")
         self.assertIn("保存クエリ 1 を表示する権限がない可能性", toast.body)
 
-    def test_ERR_1_forbidden_without_query(self) -> None:
+    def test_ERR_3_forbidden_without_query(self) -> None:
         self.app.configure([])
         self.start_quietly()
         self.redmine.failing[r"^/issues\.json$"] = 403
