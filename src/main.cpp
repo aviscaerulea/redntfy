@@ -6560,7 +6560,7 @@ static void paintListWindow(HWND hWnd) {
 // 説明欄では Enter は改行で、Ctrl+Enter が IDOK になる。（regDescSubclassProc）
 // 検索欄では Enter はホット行を開き、登録はしない。（searchEditSubclassProc）
 // Esc（IDCANCEL）は検索モード中なら検索を解除し（Ctrl+F の解除と同じ）、それ以外は一覧を閉じる。（handleListEsc）
-// 入力モードでない表示中の Esc はトレイ側のホットキーで受け、同じ handleListEsc を呼ぶ。（どの状態でも同じ動作にする）
+// 入力モードでない表示中の Esc はトレイ側のホットキーで受け、同じ handleListEsc を呼ぶ。（検索モード中でも一覧を閉じる）
 // WM_CLOSE（入力モード中の Alt+F4）は破棄ではなく非表示で閉じる。（g_listWnd は使い回すため）
 // 行の左クリック＝チケットを開いて既読化して閉じる。フッタ・0 件行＝クエリ画面を開いて閉じる。
 // Ctrl+左クリックはどちらも閉じずに開く。（既読化した行はその場で再描画する。openListRow）
@@ -7301,16 +7301,17 @@ static void closeListSearch(HWND trayWnd) {
 }
 
 // 一覧の検索を切り替える（表示中の Ctrl+F。トレイウィンドウの WM_HOTKEY から呼ぶ）
-// 検索欄が出ていれば解除し、出ていなければ開始する。（検索モード中の Esc も closeListSearch で同じく解除する）
+// 検索欄が出ていれば解除し、出ていなければ開始する。（検索欄へ入力できる間の Esc も closeListSearch で同じく解除する）
 static void toggleListSearch(HWND trayWnd) {
     if (g_searchActive) closeListSearch(trayWnd);
     else openListSearch(trayWnd);
 }
 
 // 一覧の Esc（入力モード中は listWndProc の IDCANCEL、それ以外の表示中はトレイウィンドウの WM_HOTKEY から呼ぶ）
-// 検索モード中は Ctrl+F の解除と同じく検索を解除し、それ以外は一覧を閉じる。
+// 入力モードの検索モード中は Ctrl+F の解除と同じく検索を解除し、それ以外は一覧を閉じる。
+// Ctrl+Enter でチケットを開いて残した一覧は、入力モードを抜けているため検索モード中でも 1 回で閉じる。（spec.md の LST-4）
 static void handleListEsc(HWND trayWnd) {
-    if (g_searchActive) closeListSearch(trayWnd);
+    if (g_searchActive && g_listInputMode) closeListSearch(trayWnd);
     else hideListPopup(trayWnd);
 }
 
