@@ -1580,6 +1580,20 @@ static void testBackupBeforeSave() {
     g_hiddenIds.clear();
 }
 
+// ==================== describeHttpError ====================
+
+static void testDescribeHttpError() {
+    auto text = [](DWORD status) { return describeHttpError(status, "", L"403", L"404", L"422"); };
+    // 応答なしと、中継サーバーが応答を受け取れなかった 502・504 は、反映済みの可能性を知らせる
+    CHECK(text(0).find(L"反映済みの場合がある") != std::wstring::npos);
+    CHECK_WSTR(text(502), text(0));
+    CHECK_WSTR(text(504), text(0));
+    CHECK_WSTR(text(503), L"HTTP ステータス 503");
+    CHECK_WSTR(text(500), L"HTTP ステータス 500");
+    CHECK_WSTR(text(403), L"403");
+    CHECK_WSTR(text(422), L"422");
+}
+
 // テストの列挙実行と集計出力（失敗ありなら終了コード 1）
 int main() {
     // 異常終了しても、それまでの FAIL 行を残す
@@ -1631,6 +1645,7 @@ int main() {
     testListNavigation();
     testParseHotkey();
     testBackupBeforeSave();
+    testDescribeHttpError();
     printf("checks: %d, failed: %d\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

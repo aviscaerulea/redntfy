@@ -5886,13 +5886,20 @@ static std::wstring joinRedmineErrors(const std::string& resp) {
     return msg;
 }
 
+// 登録・更新の応答を得られず、要求が反映済みの可能性があるか
+// 502 と 504 は中継サーバーが Redmine の応答を受け取れなかったことを示し、Redmine 側では処理が済んでいる場合がある。
+static bool isNoResponse(DWORD status) {
+    return status == 0 || status == HTTP_STATUS_BAD_GATEWAY || status == HTTP_STATUS_GATEWAY_TIMEOUT;
+}
+
 // 送信失敗の Toast 本文（登録と更新で共通。403・404・422 の既定文言だけが操作ごとに違う）
 // 422 は Redmine の検証エラー文言をそのまま示し、取れなければ unprocessable を使う。
 static std::wstring describeHttpError(DWORD status, const std::string& resp,
                                       const wchar_t* forbidden, const wchar_t* notFound,
                                       const wchar_t* unprocessable) {
+    if (isNoResponse(status))
+        return L"Redmine から応答がありません。反映済みの場合があるため、Redmine で確かめてから操作し直してください";
     switch (status) {
-    case 0:   return L"Redmine から応答がありません。反映済みの場合があるため、Redmine で確かめてから操作し直してください";
     case 403: return forbidden;
     case 404: return notFound;
     case 422:
@@ -5922,7 +5929,7 @@ static bool startWorkerThread(std::thread& worker, bool& busy, const char* tag, 
 
 // 登録要求の送信スレッド本体（submitRegistration が 1 回の送信ごとに起動する）
 // 成否はログに残し、失敗時は Toast で知らせる。最後に必ず WM_REGISTER_DONE を投函する。
-// 応答がないとき（status 0）は登録済みの場合があるため、即時ポーリングで一覧へ反映する。
+// 応答がないとき（isNoResponse）は登録済みの場合があるため、即時ポーリングで一覧へ反映する。
 // 失敗 Toast は showErrorToast を使わない。（ポーリングの接続エラー Toast の 30 分クールダウンと共有させないため）
 static void registerIssueThreadFunc(std::string body) {
     WinRtApartment apartment;  // 応答の JSON 解析と Toast のため
@@ -5951,7 +5958,7 @@ static void registerIssueThreadFunc(std::string body) {
                       L"");
         }
     }
-    if (status == 0) g_reflectPoll.store(true);
+    if (isNoResponse(status)) g_reflectPoll.store(true);
     if (g_hWnd) PostMessage(g_hWnd, WM_REGISTER_DONE, ok ? 1 : 0, 0);
 }
 
@@ -6054,7 +6061,7 @@ static void issueUpdateThreadFunc(int issueId, std::string body, int expectStatu
     // Redmine は 204 を返すが、版やプロキシによっては 200 になるため両方を成功とする
     bool ok = (status == 204 || status == 200);
     const int closeAcceptedId = (ok && expectStatusId > 0) ? issueId : 0;
-    bool reflect = ok || status == 0;  // 一覧へ反映すべき変更がサーバーに残り得るか（完了通知で即時ポーリングを求める）
+    bool reflect = ok || isNoResponse(status);  // 一覧へ反映すべき変更がサーバーに残り得るか（完了通知で即時ポーリングを求める）
     // notes（ユーザが書いたコメント）はログに残さず、有無だけを書く。（登録が説明文をログに出さないのと揃える）
     const std::string logBody = notesSent
         ? "status_id=" + std::to_string(expectStatusId) + " with notes" : body;
