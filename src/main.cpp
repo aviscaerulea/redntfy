@@ -161,7 +161,7 @@ static constexpr UINT WM_ENTER_DISABLED  = WM_USER + 3;
 static constexpr UINT WM_LIST_REFRESH    = WM_USER + 4;
 // 登録スレッド（registerIssueThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 成功、0 = 失敗）
 static constexpr UINT WM_REGISTER_DONE   = WM_USER + 5;
-// 更新スレッド（issueUpdateThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 成功、または終了できなくてもコメントは記録済み、0 = それ以外の失敗）
+// 更新スレッド（issueUpdateThreadFunc）→ トレイ WndProc の完了通知（wParam 1 = 変更がサーバーに残り得る（成功、終了できなくてもコメントは記録済み、応答なし）、0 = それ以外の失敗）
 static constexpr UINT WM_ISSUE_UPDATE_DONE = WM_USER + 6;
 
 // コンテキストメニューコマンド ID
